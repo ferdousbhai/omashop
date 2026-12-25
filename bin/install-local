@@ -27,6 +27,11 @@ install -m755 "$ROOT/vendor/ui/vendor/lib/libwgpu_native.so" "$PREFIX/lib/omasho
 cat > "$PREFIX/bin/omashop" <<EOF
 #!/usr/bin/env bash
 export LD_LIBRARY_PATH="$PREFIX/lib/omashop\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+for dir in "\$HOME/.local/share/mise/shims" "\$HOME/.local/bin" "\$HOME/.npm-global/bin"; do
+  if [[ -d "\$dir" && ":\$PATH:" != *":\$dir:"* ]]; then
+    export PATH="\$dir:\$PATH"
+  fi
+done
 exec "$PREFIX/lib/omashop/omashop" "\$@"
 EOF
 chmod 755 "$PREFIX/bin/omashop"

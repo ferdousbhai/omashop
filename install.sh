@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO="ferdousbhai/omashop"
-RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.1.0}"
+RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.1.1}"
 BASE_URL="${OMASHOP_RELEASES:-https://github.com/$REPO/releases/download/$RELEASE_TAG}"
 WITH_SKILL=0
 USER_INSTALL=0
@@ -56,7 +56,7 @@ else
 fi
 
 if (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
-  $SUDO pacman -S --needed --noconfirm curl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig xdg-utils nodejs npm
+  $SUDO pacman -S --needed --noconfirm curl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig xdg-utils
 fi
 
 WORK="$(mktemp -d)"
@@ -91,6 +91,11 @@ $SUDO install -m755 "$STAGE/libwgpu_native.so" "$PREFIX/lib/omashop/libwgpu_nati
 cat > "$WORK/omashop-wrapper" <<EOF
 #!/usr/bin/env bash
 export LD_LIBRARY_PATH="$PREFIX/lib/omashop\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+for dir in "\$HOME/.local/share/mise/shims" "\$HOME/.local/bin" "\$HOME/.npm-global/bin"; do
+  if [[ -d "\$dir" && ":\$PATH:" != *":\$dir:"* ]]; then
+    export PATH="\$dir:\$PATH"
+  fi
+done
 exec "$PREFIX/lib/omashop/omashop" "\$@"
 EOF
 $SUDO install -m755 "$WORK/omashop-wrapper" "$PREFIX/bin/omashop"
@@ -102,8 +107,26 @@ $SUDO install -m644 "$STAGE/LICENSE" "$PREFIX/share/licenses/omashop/LICENSE"
 command -v update-desktop-database >/dev/null && $SUDO update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
 command -v gtk-update-icon-cache >/dev/null && $SUDO gtk-update-icon-cache -q -t -f "$PREFIX/share/icons/hicolor" 2>/dev/null || true
 
-# Ensure Shopify's official `shop` CLI is installed for native Shop account, orders, and checkout
-if ! command -v shop >/dev/null 2>&1; then
+# Ensure Shopify's official `shop` CLI is installed for native Shop account, orders, and checkout.
+# Check both system PATH and the invoking user's mise/local shims so sudo doesn't miss an existing install.
+TARGET_HOME="$HOME"
+if (( ! USER_INSTALL )) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+  SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
+  [[ -n $SUDO_HOME ]] && TARGET_HOME="$SUDO_HOME"
+fi
+
+has_shop() {
+  command -v shop >/dev/null 2>&1 \
+    || [[ -x "$TARGET_HOME/.local/share/mise/shims/shop" ]] \
+    || [[ -x "$TARGET_HOME/.local/bin/shop" ]] \
+    || [[ -x "$TARGET_HOME/.npm-global/bin/shop" ]]
+}
+
+if ! has_shop; then
+  if ! command -v npm >/dev/null 2>&1 && (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
+    # Install npm only (never force non-LTS nodejs, which conflicts with nodejs-lts-*)
+    $SUDO pacman -S --needed --noconfirm npm || true
+  fi
   if command -v npm >/dev/null 2>&1; then
     echo "Installing Shopify CLI (@shopify/shop)..."
     if (( USER_INSTALL )); then

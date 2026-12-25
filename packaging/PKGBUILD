@@ -1,6 +1,6 @@
 # Maintainer: Ferdous <ferdous@upgraded.living>
 pkgname=omashop
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Native Omarchy Shop app written in Blood + Vulkan, powered by upgraded.living and Shopify Catalog'
 arch=('x86_64' 'aarch64')
@@ -15,11 +15,12 @@ depends=(
   'harfbuzz'
   'fontconfig'
   'xdg-utils'
-  'nodejs'
-  'npm'
 )
 makedepends=('clang' 'unzip')
-optdepends=('shopify-shop-cli: native Shop account, orders, and Shop Pay checkout (or npm i -g @shopify/shop)')
+optdepends=(
+  'npm: install @shopify/shop for native Shop account, orders, and checkout'
+  'shopify-shop-cli: native Shop account, orders, and Shop Pay checkout (or npm i -g @shopify/shop)'
+)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
@@ -42,6 +43,11 @@ package() {
   cat > "$pkgdir/usr/bin/omashop" <<'EOF'
 #!/usr/bin/env bash
 export LD_LIBRARY_PATH="/usr/lib/omashop${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+for dir in "$HOME/.local/share/mise/shims" "$HOME/.local/bin" "$HOME/.npm-global/bin"; do
+  if [[ -d "$dir" && ":$PATH:" != *":$dir:"* ]]; then
+    export PATH="$dir:$PATH"
+  fi
+done
 exec /usr/lib/omashop/omashop "$@"
 EOF
   chmod 755 "$pkgdir/usr/bin/omashop"

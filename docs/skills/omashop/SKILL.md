@@ -1,23 +1,27 @@
 ---
 name: omashop
-description: Native Omarchy shopping app and CLI showcasing curated 100% animal-free picks from upgraded.living plus live Shopify Global Catalog search and native Shop checkout/orders via the shop CLI.
+description: Curated 100% animal-free picks from upgraded.living, live Shopify Global Catalog text/image search, local price/restock watchlist & delivery alerts, and Shop orders/account via `omashop`.
 ---
 
 # Omashop
 
-Use `omashop` for curated animal-free picks, stacks, global Shopify catalog search, and launching the Omashop desktop window.
+## Quick Reference
 
-## Commands
+| Task | Command |
+|---|---|
+| Curated picks (default 15) | `omashop picks [--category C] [--grade A\|B\|C] [--q Q] [--country US] [--limit N] [--json]` |
+| Curated stacks (default 15) | `omashop stacks [--country US] [--limit N] [--json]` |
+| Global search (default 10) | `omashop search [query] [--image PATH\|clipboard] [--max-price CENTS] [--country US] [--currency CODE] [--limit N] [--all] [--json]` |
+| Watchlist (read / mutate) | `omashop watch list [--limit N] [--json]` / `add <slug\|gid> [--target CENTS] [--country US]` / `rm <key>` |
+| Alerts (read / check) | `omashop alerts status [--json]` / `check [--notify] [--country US] [--limit N] [--json]` |
+| Alert timer (mutate) | `omashop alerts enable` / `disable` |
+| Orders & account | `omashop orders [--activity active\|past\|all] [--limit N] [--json]` / `omashop account [--json]` |
+| GUI / skill | `omashop open [slug]` / `omashop skill install` |
 
-- `omashop` or `omashop open [slug]` — launch the native Vulkan/Wayland Omashop window (optionally focused on a curated pick).
-- `omashop picks [--category <cat>] [--grade A|B|C] [--q <query>] [--json]` — list curated animal-free picks with live prices.
-- `omashop stacks [--json]` — list curated multi-item protocols with savings totals.
-- `omashop search <query> [--max-price <cents>] [--country US] [--all] [--json]` — live search across Shopify Global Catalog via upgraded.living (animal-free filter enabled by default; pass `--all` to disable).
-- `omashop orders [--activity active|past|all] [--json]` — list Shop-tracked orders via the official `shop` CLI.
-- `omashop account [--json]` — inspect Shop account sign-in status and saved addresses.
-- `omashop skill install` — install this skill into `~/.agents/skills/omashop/SKILL.md`.
+## Rules
 
-## Safety & Attribution
-
-- Curated picks and global searches route through `upgraded.living/api/v1/*` so Shopify Global Catalog attribution and partner commissions remain intact.
-- Never complete a purchase without explicit user confirmation of merchant, items, quantities, total, and payment instrument.
+- **Animal-free default**: `search` filters animal-free unless `--all` is requested.
+- **No silent purchases**: `omashop` never completes checkout. Never buy via `shop` without explicit user confirmation of merchant, items, quantities, total, and payment instrument.
+- **Attribution**: keep picks, global search, and watchlist lookups on `omashop` (`upgraded.living/api/v1/*`).
+- **Mutations**: `watch add/rm` updates `~/.local/share/omashop/watchlist.json` (reversible); confirm before `alerts enable` (15m timer).
+- **Auth**: if `orders`/`account` reports signed out, have the user run `shop account login`.

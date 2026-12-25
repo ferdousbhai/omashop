@@ -296,3 +296,100 @@ test "reducer toggles watchlist and preserves visual image across filter changes
     let _ = omashop.state.reduce(mut s, .ClearVisualSearch)
     assert s.search_image_b64.is_empty()
 }
+
+test "cli is_gui_invocation routes unknown commands and flags to CLI instead of hanging GUI" {
+    assert omashop.cli.is_gui_invocation([])
+    assert omashop.cli.is_gui_invocation(["open"])
+    assert omashop.cli.is_gui_invocation(["open", "creapure-creatine"])
+    assert omashop.cli.is_gui_invocation(["--headless-render", "out.png", "--frames", "2"])
+    assert !omashop.cli.is_gui_invocation(["open", "--help"])
+    assert !omashop.cli.is_gui_invocation(["open", "--bogus"])
+    assert !omashop.cli.is_gui_invocation(["list"])
+    assert !omashop.cli.is_gui_invocation(["find", "creatine"])
+    assert !omashop.cli.is_gui_invocation(["--unknown"])
+    assert !omashop.cli.is_gui_invocation(["picks", "--limit", "5"])
+}
+
+test "cli self-healing error messages and flag validation include Try recovery hints" {
+    assert omashop.cli.unknown_command_message("list").contains("Try: omashop picks --limit 15")
+    assert omashop.cli.unknown_command_message("find").contains("Try: omashop search")
+    assert omashop.cli.unknown_command_message("watchlist").contains("Try: omashop watch list")
+    assert omashop.cli.unknown_command_message("buy").contains("Nothing was purchased")
+    assert omashop.cli.unknown_command_message("buy").contains("Try: omashop open <slug>")
+    assert omashop.cli.unknown_command_message("bogus").contains("Try: omashop --help")
+
+    // Strict flag validation catches unknown flags and missing values
+    assert omashop.cli.validate_flags("omashop picks", ["picks", "--limit", "5", "--json"], 1u64, ["--limit"], ["--json"], false, "omashop picks --limit 15").is_ok()
+    let bad_flag = omashop.cli.validate_flags("omashop picks", ["picks", "--bogus"], 1u64, ["--limit"], ["--json"], false, "omashop picks --limit 15")
+    assert bad_flag.is_err()
+    assert (bad_flag.err() ?? "").contains("Try: omashop picks --limit 15")
+    let missing_val = omashop.cli.validate_flags("omashop picks", ["picks", "--limit"], 1u64, ["--limit"], ["--json"], false, "omashop picks --limit 15")
+    assert missing_val.is_err()
+    assert (missing_val.err() ?? "").contains("requires a value")
+
+    // Limit parser enforces bounds
+    assert (omashop.cli.parse_limit_flag("omashop picks", ["picks"], 15u64, 100u64, "omashop picks --limit 15").ok() ?? 0u64) == 15u64
+    assert (omashop.cli.parse_limit_flag("omashop picks", ["picks", "--limit", "7"], 15u64, 100u64, "omashop picks --limit 15").ok() ?? 0u64) == 7u64
+    assert omashop.cli.parse_limit_flag("omashop picks", ["picks", "--limit", "0"], 15u64, 100u64, "omashop picks --limit 15").is_err()
+    assert omashop.cli.parse_limit_flag("omashop picks", ["picks", "--limit", "999"], 15u64, 100u64, "omashop picks --limit 15").is_err()
+    assert omashop.cli.parse_limit_flag("omashop picks", ["picks", "--limit", "abc"], 15u64, 100u64, "omashop picks --limit 15").is_err()
+}
+
+test "cli formatters emit explicit empty states, bounded limits, showing N of M footers, and zero ANSI" {
+    let empty_picks: Vec<omashop.model.Pick> = []
+    assert omashop.cli.format_picks_text(empty_picks, 15u64).contains("No picks matched (0)")
+    assert omashop.cli.format_picks_json(empty_picks, 15u64).contains("\"total\":0,\"truncated\":false")
+
+    let empty_stacks: Vec<omashop.model.Stack> = []
+    assert omashop.cli.format_stacks_text(empty_stacks, 15u64).contains("No stacks found (0)")
+
+    let empty_sr = omashop.model.SearchResult { offers: [], next_cursor: "", messages: [] }
+    assert omashop.cli.format_search_text(empty_sr, 10u64, true, "boots").contains("No matches (0)")
+    assert omashop.cli.format_search_text(empty_sr, 10u64, true, "boots").contains("--all")
+    assert omashop.cli.format_search_text(empty_sr, 10u64, false, "boots") == "No matches (0).\n"
+
+    let empty_watch: Vec<omashop.model.WatchItem> = []
+    assert omashop.cli.format_watchlist_text(empty_watch, 20u64).contains("No watched items (0)")
+    let empty_orders: Vec<omashop.model.ShopOrder> = []
+    assert omashop.cli.format_orders_text(empty_orders, 15u64).contains("No orders (0)")
+    let empty_alerts: Vec<omashop.model.AlertEvent> = []
+    assert omashop.cli.format_alerts_text(empty_alerts, 3u64, 20u64).contains("No new alerts (0)")
+
+    // Bounded picks text + JSON include slug and truncation footer
+    let sample = r#"{"picks":[{"slug":"p1","category":"sleep","categoryLabel":"Sleep","slot":"mask","name":"Blackout Mask","brand":"Manta","evidenceGrade":"A","unitCostLabel":"$35 once","priceCents":3500,"priceFormatted":"$35","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Manta","buyChannel":"shopify-ucp","buyUrl":"https://manta.com/p/mask","checkoutUrl":"https://manta.com/cart/1:1","isDirectShopifyLink":true,"verdict":"Zero eye pressure.","shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1"},{"slug":"p2","category":"kitchen","categoryLabel":"Kitchen","slot":"kettle","name":"Steel Kettle","brand":"Fellow","evidenceGrade":"B","unitCostLabel":"$99 once","priceCents":9900,"priceFormatted":"$99","currency":"USD","available":true,"priceSource":"reference","merchantName":"Fellow","buyChannel":"affiliate","buyUrl":"https://upgraded.living/go/p2","isDirectShopifyLink":false,"verdict":"Stainless interior."}]}"#
+    let picks = omashop.model.parse_picks_json(std.bytes.of_str(sample))
+    let txt = omashop.cli.format_picks_text(picks, 1u64)
+    assert txt.contains("[A] p1 — Blackout Mask")
+    assert !txt.contains("Steel Kettle")
+    assert txt.contains("Showing 1 of 2 picks")
+    assert !txt.contains("\u{1b}")
+
+    let js = omashop.cli.format_picks_json(picks, 1u64)
+    assert js.contains("\"slug\":\"p1\"")
+    assert !js.contains("\"slug\":\"p2\"")
+    assert js.contains("\"shown\":1,\"total\":2,\"truncated\":true")
+    assert !js.contains("\u{1b}")
+
+    // Bounded search text + JSON preserve attribution URLs and show pagination hint
+    let sr_sample = r#"{"nextCursor":"cur_2","offers":[{"shopifyProductId":"gid://shopify/Product/9","shopifyVariantId":"gid://shopify/ProductVariant/99","title":"Organic Linen Sheet Set","variantTitle":"Queen","priceCents":14900,"currency":"USD","available":true,"merchantName":"Loom Co","merchantDomain":"loom.example.com","productUrl":"https://loom.example.com/p/linen?shcgid=a","checkoutUrl":"https://loom.example.com/cart/99:1?shcgid=a","promoted":false},{"shopifyProductId":"gid://shopify/Product/10","shopifyVariantId":"gid://shopify/ProductVariant/100","title":"Bamboo Pillow","variantTitle":"Standard","priceCents":6900,"currency":"USD","available":true,"merchantName":"Rest Co","merchantDomain":"rest.example.com","productUrl":"https://rest.example.com/p/pillow","checkoutUrl":"","promoted":false}]}"#
+    let sr = omashop.model.parse_search_json(std.bytes.of_str(sr_sample))
+    let sr_txt = omashop.cli.format_search_text(sr, 1u64, true, "linen")
+    assert sr_txt.contains("gid://shopify/Product/9")
+    assert sr_txt.contains("Showing 1 of 2 offers (more available)")
+    assert !sr_txt.contains("Bamboo Pillow")
+    let sr_js = omashop.cli.format_search_json(sr, 1u64)
+    assert sr_js.contains("\"shown\":1,\"total\":2,\"truncated\":true")
+    assert sr_js.contains("https://loom.example.com/cart/99:1?shcgid=a")
+}
+
+test "bundled skill matches docs/skills/omashop/SKILL.md and documents Quick Reference" {
+    assert omashop.cli.BUNDLED_SKILL.contains("## Quick Reference")
+    assert omashop.cli.BUNDLED_SKILL.contains("--limit N")
+    assert omashop.cli.BUNDLED_SKILL.contains("omashop picks")
+    assert omashop.cli.BUNDLED_SKILL.contains("omashop search")
+    assert omashop.cli.BUNDLED_SKILL.contains("omashop watch list")
+    assert omashop.cli.BUNDLED_SKILL.contains("omashop alerts status")
+    assert omashop.cli.BUNDLED_SKILL.contains("omashop orders")
+    assert omashop.cli.BUNDLED_SKILL.contains("omashop account")
+    assert omashop.cli.BUNDLED_SKILL.contains("shop account login")
+}

@@ -18,15 +18,8 @@ priv fn parse_overlay_arg(s: str) -> omashop.state.Overlay {
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, omashop.net.RawNet } {
         let args = std.os.args()
-        if !args.is_empty() {
-            let first = args[0u64]
-            if first == "picks" || first == "stacks" || first == "search" ||
-               first == "orders" || first == "account" || first == "watch" ||
-               first == "alerts" || first == "skill" ||
-               first == "--help" || first == "-h" || first == "help" ||
-               first == "--version" || first == "-V" || first == "version" {
-                return omashop.cli.run_subcommand(args)
-            }
+        if !omashop.cli.is_gui_invocation(args) {
+            return omashop.cli.run_subcommand(args)
         }
 
         let slug = ""

@@ -25,6 +25,7 @@ pub enum Overlay {
     None
     Account
     Bag
+    Watchlist
     Checkout
     Compare
     Help
@@ -51,6 +52,24 @@ pub enum AppEffect {
         cursor: str
         append: bool
     }
+    FetchVisualSearch {
+        query: str
+        image_mime: str
+        image_b64: str
+        country: str
+        currency: str
+        max_price_cents: u64
+        animal_free: bool
+        sort: SearchSort
+        cursor: str
+        append: bool
+    }
+    CaptureClipboardImage
+    CaptureScreenSnip
+    CheckWatchlist { ids: Vec<str>, country: str }
+    SaveWatchlist
+    SendNotification { title: str, body: str }
+    SetAlertsTimer { enable: bool }
     FetchCompare { query: str, country: str }
     FetchImage { url: str }
     FetchShopAccount
@@ -88,6 +107,15 @@ pub enum Msg {
     RunSearch
     LoadMoreSearch
     FindSimilarSelected
+    PasteVisualSearch
+    SnipVisualSearch
+    ClearVisualSearch
+    ToggleWatchSelected
+    RemoveWatchItem { index: u64 }
+    CheckWatchlistNow
+    OpenWatchItem { index: u64 }
+    ToggleAlertsTimer
+    ClearAlerts
     SelectSearchOffer { index: u64 }
     LoadSelectedVariants
     SelectVariant { index: u64 }
@@ -144,6 +172,11 @@ pub struct AppState {
     pub search_query: str = ""
     pub search_like_id: str = ""
     pub search_like_label: str = ""
+    pub search_image_mime: str = ""
+    pub search_image_b64: str = ""
+    pub search_image_label: str = ""
+    pub search_image_preview_key: str = ""
+    pub capturing_image: bool = false
     pub country: str = "US"
     pub currency: str = "USD"
     pub search_max_price_cents: u64 = 0u64
@@ -179,6 +212,14 @@ pub struct AppState {
     pub selected_instrument_idx: u64 = 0u64
     pub loading_checkout: bool = false
     pub checkout_submitting: bool = false
+
+    // Local watchlist & Shop delivery alerts
+    pub watchlist: Vec<omashop.model.WatchItem> = []
+    pub order_snapshots: Vec<omashop.model.OrderSnapshot> = []
+    pub alerts: Vec<omashop.model.AlertEvent> = []
+    pub unread_alerts: u64 = 0u64
+    pub checking_watchlist: bool = false
+    pub alerts_timer_enabled: bool = false
 
     // Uploaded GPU thumbnail map (URL -> ui.ImageId) + requested URLs set
     pub image_ids: Map<str, ui.ImageId>
@@ -263,12 +304,106 @@ pub fn AppState.bag_total_qty(s: AppState) -> u64 {
     total
 }
 
+pub fn AppState.is_watching_key(s: AppState, key: str) -> bool {
+    if key.is_empty() { return false }
+    for w in s.watchlist {
+        if w.key == key || (!w.slug.is_empty() && w.slug == key) || (!w.shopify_product_id.is_empty() && w.shopify_product_id == key) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn search_sort_str(sort: SearchSort) -> str {
+    match sort {
+        .Relevance => "relevance"
+        .PriceAsc => "price-asc"
+        .PriceDesc => "price-desc"
+    }
+}
+
+priv fn dispatch_active_search(mut s: AppState, mut fx: Vec<AppEffect>, cursor: str, append: bool) {
+    if !s.search_image_b64.is_empty() {
+        s.loading_search = true
+        fx.push(AppEffect.FetchVisualSearch {
+            query: s.search_query.trim()
+            image_mime: s.search_image_mime.clone()
+            image_b64: s.search_image_b64.clone()
+            country: s.country.clone()
+            currency: s.currency.clone()
+            max_price_cents: s.search_max_price_cents
+            animal_free: s.search_animal_free
+            sort: s.search_sort
+            cursor: cursor.clone()
+            append
+        })
+    } else if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
+        s.loading_search = true
+        fx.push(AppEffect.FetchSearch {
+            query: s.search_query.trim()
+            like_id: s.search_like_id.clone()
+            country: s.country.clone()
+            currency: s.currency.clone()
+            max_price_cents: s.search_max_price_cents
+            animal_free: s.search_animal_free
+            sort: s.search_sort
+            cursor: cursor.clone()
+            append
+        })
+    }
+}
+
 pub fn AppState.maybe_request_selected_image(mut s: AppState, mut fx: Vec<AppEffect>) {
-    let url = s.selected_image_url()
-    if url.is_empty() { return }
-    if s.image_ids.contains(url) || s.image_requested.contains(url) { return }
-    let _ = s.image_requested.insert(url.clone())
-    fx.push(AppEffect.FetchImage { url })
+    // Always prioritize the active selection first, then hydrate visible gallery tiles (up to 24).
+    let sel_url = s.selected_image_url()
+    if !sel_url.is_empty() && !s.image_ids.contains(sel_url) && !s.image_requested.contains(sel_url) {
+        let _ = s.image_requested.insert(sel_url.clone())
+        fx.push(AppEffect.FetchImage { url: sel_url })
+    }
+    let queued: u64 = 0u64
+    match s.tab {
+        .Curated => {
+            let start = if s.selected_pick_pos > 8u64 { s.selected_pick_pos - 8u64 } else { 0u64 }
+            let end = start + 28u64
+            let lim = if end > s.filtered_indices.len() { s.filtered_indices.len() } else { end }
+            for pos in start..lim {
+                if queued >= 24u64 { break }
+                let u = s.picks[s.filtered_indices[pos]].image_url.clone()
+                if !u.is_empty() && !s.image_ids.contains(u) && !s.image_requested.contains(u) {
+                    let _ = s.image_requested.insert(u.clone())
+                    fx.push(AppEffect.FetchImage { url: u })
+                    queued += 1u64
+                }
+            }
+        }
+        .Search => {
+            let lim = if s.search_offers.len() > 24u64 { 24u64 } else { s.search_offers.len() }
+            for i in 0..lim {
+                let u = s.search_offers[i].image_url.clone()
+                if !u.is_empty() && !s.image_ids.contains(u) && !s.image_requested.contains(u) {
+                    let _ = s.image_requested.insert(u.clone())
+                    fx.push(AppEffect.FetchImage { url: u })
+                }
+            }
+        }
+        .Stacks => {
+            // Hydrate thumbnails for the picks inside the selected stack
+            if s.selected_stack_idx < s.stacks.len() {
+                for slug in s.stacks[s.selected_stack_idx].pick_slugs {
+                    for p in s.picks {
+                        if p.slug == slug && !p.image_url.is_empty() {
+                            if !s.image_ids.contains(p.image_url) && !s.image_requested.contains(p.image_url) {
+                                let _ = s.image_requested.insert(p.image_url.clone())
+                                fx.push(AppEffect.FetchImage { url: p.image_url.clone() })
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        .Orders => {}
+    }
 }
 
 pub fn AppState.apply_picks(mut s: AppState, move picks: Vec<omashop.model.Pick>, source_note: str) -> Vec<AppEffect> {
@@ -475,20 +610,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         }
         .SetSearchMaxPrice { cents } => {
             s.search_max_price_cents = cents
-            if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
-                s.loading_search = true
-                fx.push(AppEffect.FetchSearch {
-                    query: s.search_query.clone()
-                    like_id: s.search_like_id.clone()
-                    country: s.country.clone()
-                    currency: s.currency.clone()
-                    max_price_cents: s.search_max_price_cents
-                    animal_free: s.search_animal_free
-                    sort: s.search_sort
-                    cursor: ""
-                    append: false
-                })
-            }
+            dispatch_active_search(mut s, mut fx, "", false)
         }
         .CycleCountry => {
             if s.country == "US" { s.country = "CA"; s.currency = "CAD" }
@@ -499,20 +621,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         }
         .ToggleAnimalFree => {
             s.search_animal_free = !s.search_animal_free
-            if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
-                s.loading_search = true
-                fx.push(AppEffect.FetchSearch {
-                    query: s.search_query.clone()
-                    like_id: s.search_like_id.clone()
-                    country: s.country.clone()
-                    currency: s.currency.clone()
-                    max_price_cents: s.search_max_price_cents
-                    animal_free: s.search_animal_free
-                    sort: s.search_sort
-                    cursor: ""
-                    append: false
-                })
-            }
+            dispatch_active_search(mut s, mut fx, "", false)
         }
         .CycleSearchSort => {
             s.search_sort = match s.search_sort {
@@ -520,57 +629,26 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                 .PriceAsc => .PriceDesc
                 .PriceDesc => .Relevance
             }
-            if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
-                s.loading_search = true
-                fx.push(AppEffect.FetchSearch {
-                    query: s.search_query.clone()
-                    like_id: s.search_like_id.clone()
-                    country: s.country.clone()
-                    currency: s.currency.clone()
-                    max_price_cents: s.search_max_price_cents
-                    animal_free: s.search_animal_free
-                    sort: s.search_sort
-                    cursor: ""
-                    append: false
-                })
-            }
+            dispatch_active_search(mut s, mut fx, "", false)
         }
         .RunSearch => {
             let q = s.search_query.trim()
-            if q.len() < 2u64 && s.search_like_id.is_empty() {
-                s.error_banner = "Type at least 2 characters to search Shopify Global Catalog"
+            if q.len() < 2u64 && s.search_like_id.is_empty() && s.search_image_b64.is_empty() {
+                s.error_banner = "Type 2+ chars or press Ctrl+V to search by image"
             } else {
                 s.error_banner = ""
                 s.tab = .Search
-                s.loading_search = true
-                s.status_line = "Searching Shopify Global Catalog..."
-                fx.push(AppEffect.FetchSearch {
-                    query: q
-                    like_id: s.search_like_id.clone()
-                    country: s.country.clone()
-                    currency: s.currency.clone()
-                    max_price_cents: s.search_max_price_cents
-                    animal_free: s.search_animal_free
-                    sort: s.search_sort
-                    cursor: ""
-                    append: false
-                })
+                s.status_line = if !s.search_image_b64.is_empty() {
+                    "Searching Shopify Global Catalog visually..."
+                } else {
+                    "Searching Shopify Global Catalog..."
+                }
+                dispatch_active_search(mut s, mut fx, "", false)
             }
         }
         .LoadMoreSearch => {
             if !s.search_next_cursor.is_empty() && !s.loading_search {
-                s.loading_search = true
-                fx.push(AppEffect.FetchSearch {
-                    query: s.search_query.trim()
-                    like_id: s.search_like_id.clone()
-                    country: s.country.clone()
-                    currency: s.currency.clone()
-                    max_price_cents: s.search_max_price_cents
-                    animal_free: s.search_animal_free
-                    sort: s.search_sort
-                    cursor: s.search_next_cursor.clone()
-                    append: true
-                })
+                dispatch_active_search(mut s, mut fx, s.search_next_cursor.clone(), true)
             }
         }
         .FindSimilarSelected => {
@@ -590,6 +668,10 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
             if !pid.is_empty() || !s.search_query.is_empty() {
                 s.tab = .Search
+                s.search_image_mime = ""
+                s.search_image_b64 = ""
+                s.search_image_label = ""
+                s.search_image_preview_key = ""
                 s.search_like_id = pid.clone()
                 s.search_like_label = label
                 s.loading_search = true
@@ -606,6 +688,170 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                     append: false
                 })
             }
+        }
+        .PasteVisualSearch => {
+            if !s.capturing_image {
+                s.tab = .Search
+                s.overlay = .None
+                s.error_banner = ""
+                s.capturing_image = true
+                s.status_line = "Reading image from Wayland clipboard..."
+                fx.push(AppEffect.CaptureClipboardImage)
+            }
+        }
+        .SnipVisualSearch => {
+            if !s.capturing_image {
+                s.tab = .Search
+                s.overlay = .None
+                s.error_banner = ""
+                s.capturing_image = true
+                s.status_line = "Select screen region to search visually (Esc cancels)..."
+                fx.push(AppEffect.CaptureScreenSnip)
+            }
+        }
+        .ClearVisualSearch => {
+            s.search_image_mime = ""
+            s.search_image_b64 = ""
+            s.search_image_label = ""
+            s.search_image_preview_key = ""
+            s.search_like_id = ""
+            s.search_like_label = ""
+            s.status_line = "Cleared visual query"
+        }
+        .ToggleWatchSelected => {
+            let candidate_key = ""
+            let item_opt: Option<omashop.model.WatchItem> = .None
+            if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) {
+                    let p = s.picks[idx]
+                    candidate_key = p.slug.clone()
+                    item_opt = .Some(omashop.model.WatchItem {
+                        key: p.slug.clone()
+                        slug: p.slug.clone()
+                        shopify_product_id: p.shopify_product_id.clone()
+                        shopify_variant_id: p.shopify_variant_id.clone()
+                        name: p.name.clone()
+                        merchant_name: p.merchant_name.clone()
+                        currency: p.currency.clone()
+                        baseline_price_cents: p.price_cents
+                        last_price_cents: p.price_cents
+                        last_available: p.available
+                        target_price_cents: 0u64
+                        buy_url: if !p.checkout_url.is_empty() { p.checkout_url.clone() } else { p.buy_url.clone() }
+                        buy_channel: p.buy_channel.clone()
+                        last_checked_secs: 0u64
+                    })
+                }
+            } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                let off = s.search_offers[s.selected_offer_idx]
+                candidate_key = if !off.shopify_product_id.is_empty() { off.shopify_product_id.clone() } else { off.product_url.clone() }
+                item_opt = .Some(omashop.model.WatchItem {
+                    key: candidate_key.clone()
+                    slug: ""
+                    shopify_product_id: off.shopify_product_id.clone()
+                    shopify_variant_id: off.shopify_variant_id.clone()
+                    name: off.title.clone()
+                    merchant_name: off.merchant_name.clone()
+                    currency: off.currency.clone()
+                    baseline_price_cents: off.price_cents
+                    last_price_cents: off.price_cents
+                    last_available: off.available
+                    target_price_cents: 0u64
+                    buy_url: if !off.checkout_url.is_empty() { off.checkout_url.clone() } else { off.product_url.clone() }
+                    buy_channel: "shopify-ucp"
+                    last_checked_secs: 0u64
+                })
+            }
+            if !candidate_key.is_empty() {
+                let removed = false
+                let kept: Vec<omashop.model.WatchItem> = []
+                for w in s.watchlist {
+                    let hit = w.key == candidate_key ||
+                        (!w.slug.is_empty() && w.slug == candidate_key) ||
+                        (!w.shopify_product_id.is_empty() && w.shopify_product_id == candidate_key)
+                    if hit {
+                        removed = true
+                    } else {
+                        kept.push(w.clone())
+                    }
+                }
+                if removed {
+                    s.watchlist = kept
+                    s.status_line = "Removed from watchlist (${s.watchlist.len()} watched)"
+                    fx.push(AppEffect.SaveWatchlist)
+                } else if item_opt is .Some(new_item) {
+                    let nm = new_item.name.clone()
+                    s.watchlist.push(move new_item)
+                    s.status_line = "Watching ${nm} for price drops & restocks"
+                    fx.push(AppEffect.SaveWatchlist)
+                }
+            }
+        }
+        .RemoveWatchItem { index } => {
+            if index < s.watchlist.len() {
+                let next: Vec<omashop.model.WatchItem> = []
+                for i in 0..s.watchlist.len() {
+                    if i != index { next.push(s.watchlist[i].clone()) }
+                }
+                s.watchlist = next
+                s.status_line = "Watchlist: ${s.watchlist.len()} item(s)"
+                fx.push(AppEffect.SaveWatchlist)
+            }
+        }
+        .CheckWatchlistNow => {
+            if !s.checking_watchlist {
+                s.checking_watchlist = true
+                s.status_line = "Checking live prices, stock, and active deliveries..."
+                let ids: Vec<str> = []
+                for w in s.watchlist {
+                    if !w.shopify_product_id.is_empty() && !ids.contains(w.shopify_product_id) {
+                        ids.push(w.shopify_product_id.clone())
+                    }
+                }
+                if !ids.is_empty() {
+                    fx.push(AppEffect.CheckWatchlist { ids, country: s.country.clone() })
+                } else {
+                    s.loading_picks = true
+                    fx.push(AppEffect.FetchPicks { country: s.country.clone() })
+                }
+                if s.account.signed_in {
+                    s.loading_orders = true
+                    fx.push(AppEffect.FetchShopOrders { query: "", activity: "active" })
+                }
+            }
+        }
+        .OpenWatchItem { index } => {
+            if index < s.watchlist.len() {
+                let w = s.watchlist[index]
+                s.overlay = .None
+                if !w.slug.is_empty() {
+                    s.tab = .Curated
+                    s.category_idx = 0u64
+                    s.grade_filter = ""
+                    s.curated_filter = ""
+                    s.recompute_filtered()
+                    for pos in 0..s.filtered_indices.len() {
+                        if s.picks[s.filtered_indices[pos]].slug == w.slug {
+                            s.selected_pick_pos = pos
+                            break
+                        }
+                    }
+                    s.maybe_request_selected_image(mut fx)
+                } else if !w.buy_url.is_empty() {
+                    fx.push(AppEffect.OpenBrowser { url: w.buy_url.clone() })
+                    s.status_line = "Opened ${w.name}"
+                }
+            }
+        }
+        .ToggleAlertsTimer => {
+            let next = !s.alerts_timer_enabled
+            fx.push(AppEffect.SetAlertsTimer { enable: next })
+        }
+        .ClearAlerts => {
+            s.alerts = []
+            s.unread_alerts = 0u64
+            s.status_line = "Cleared alerts history"
+            fx.push(AppEffect.SaveWatchlist)
         }
         .SelectSearchOffer { index } => {
             if index < s.search_offers.len() {
@@ -785,6 +1031,9 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             if overlay == .Account && !s.loading_account {
                 s.loading_account = true
                 fx.push(AppEffect.FetchShopAccount)
+            }
+            if overlay == .Watchlist {
+                s.unread_alerts = 0u64
             }
         }
         .CloseOverlay => {

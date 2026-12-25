@@ -38,8 +38,10 @@ test "format_money and extract_host and url_encode and shopify_thumb_url work cl
     assert omashop.model.format_money(8005u64, "CAD") == "CA$80.05"
     assert omashop.model.extract_host("https://store.example.com/cart/1:1?shcgid=1") == "store.example.com"
     assert omashop.model.url_encode("rain jacket & coat") == "rain%20jacket%20%26%20coat"
-    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg") == "https://cdn.shopify.com/s/files/1/a.jpg?width=256"
-    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg?v=1") == "https://cdn.shopify.com/s/files/1/a.jpg?v=1&width=256"
+    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg") == "https://cdn.shopify.com/s/files/1/a.jpg?width=400"
+    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg?v=1") == "https://cdn.shopify.com/s/files/1/a.jpg?v=1&width=400"
+    assert omashop.model.truncate_label("Short", 10u64) == "Short"
+    assert omashop.model.truncate_label("Very Long Product Title", 12u64) == "Very Long..."
 }
 
 test "parse_stacks_json handles previewPicks and totalPriceFormatted" {
@@ -144,4 +146,153 @@ test "reducer filters curated picks, manages bag quantities, and blocks double c
     assert s.checkout_submitting
     let fx2 = omashop.state.reduce(mut s, .ConfirmCompleteCheckout)
     assert fx2.len() == 0u64
+}
+
+test "base64_encode matches RFC 4648 vectors and build_search_post_body encodes image similarity" {
+    assert omashop.model.base64_encode(std.bytes.of_str("")) == ""
+    assert omashop.model.base64_encode(std.bytes.of_str("f")) == "Zg=="
+    assert omashop.model.base64_encode(std.bytes.of_str("fo")) == "Zm8="
+    assert omashop.model.base64_encode(std.bytes.of_str("foo")) == "Zm9v"
+    assert omashop.model.base64_encode(std.bytes.of_str("foobar")) == "Zm9vYmFy"
+
+    let body = omashop.model.build_search_post_body(
+        "black",
+        "",
+        "image/jpeg",
+        "Zm9vYmFy",
+        "US",
+        "USD",
+        15000u64,
+        true,
+        "price-asc",
+        "",
+        12u64,
+    )
+    assert body.contains("\"query\":\"black\"")
+    assert body.contains("\"like\":{\"image\":{\"content_type\":\"image/jpeg\",\"data\":\"Zm9vYmFy\"}}")
+    assert body.contains("\"maxPriceCents\":15000")
+    assert body.contains("\"animalFree\":true")
+}
+
+test "watchlist JSON roundtrip and price drop / target / restock / order status diffing" {
+    let items: Vec<omashop.model.WatchItem> = [
+        omashop.model.WatchItem {
+            key: "kettle-1"
+            slug: ""
+            shopify_product_id: "gid://shopify/p/k1"
+            shopify_variant_id: "gid://shopify/ProductVariant/1"
+            name: "Titanium Kettle"
+            merchant_name: "Outdoor Co"
+            currency: "USD"
+            baseline_price_cents: 10000u64
+            last_price_cents: 10000u64
+            last_available: false
+            target_price_cents: 8500u64
+            buy_url: "https://outdoor.example.com/p/k1"
+            buy_channel: "shopify-ucp"
+            last_checked_secs: 100u64
+        }
+    ]
+    let raw = omashop.alerts.serialize_watchlist_json(items)
+    let parsed = omashop.alerts.parse_watchlist_json(std.bytes.of_str(raw))
+    assert parsed.len() == 1u64
+    assert parsed[0u64].key == "kettle-1"
+    assert parsed[0u64].target_price_cents == 8500u64
+    assert !parsed[0u64].last_available
+
+    let live_offers: Vec<omashop.model.SearchOffer> = [
+        omashop.model.SearchOffer {
+            shopify_product_id: "gid://shopify/p/k1"
+            shopify_variant_id: "gid://shopify/ProductVariant/1"
+            title: "Titanium Kettle"
+            variant_title: ""
+            price_cents: 8000u64
+            list_price_cents: 10000u64
+            currency: "USD"
+            available: true
+            merchant_name: "Outdoor Co"
+            merchant_domain: "outdoor.example.com"
+            product_url: "https://outdoor.example.com/p/k1?shclid=abc"
+            checkout_url: "https://outdoor.example.com/cart/1:1?shclid=abc"
+            image_url: ""
+            rating_value: 0.0
+            rating_count: 0u64
+            shipping_summary: ""
+            promoted: false
+        }
+    ]
+    let empty_picks: Vec<omashop.model.Pick> = []
+    let ev = omashop.alerts.diff_watchlist(mut parsed, empty_picks, live_offers, 200u64)
+    // Should emit BOTH restock and target_hit alerts and update last_price_cents + buy_url
+    assert ev.len() == 2u64
+    assert ev[0u64].kind == "restock"
+    assert ev[1u64].kind == "target_hit"
+    assert parsed[0u64].last_price_cents == 8000u64
+    assert parsed[0u64].last_available
+    assert parsed[0u64].buy_url == "https://outdoor.example.com/cart/1:1?shclid=abc"
+
+    // Order status diff: silent on initial seed, alerts on status transition
+    let snaps: Vec<omashop.model.OrderSnapshot> = []
+    let ord1: Vec<omashop.model.ShopOrder> = [
+        omashop.model.ShopOrder {
+            id: "ord_1"
+            order_number: "#1042"
+            merchant_name: "Matic Robots"
+            status: "Confirmed"
+            total_formatted: "$1,495"
+            created_at: "2026-12-25"
+            items_summary: "Matic Robot Vacuum"
+            tracking_url: "https://track.example.com/1042"
+            active: true
+        }
+    ]
+    let seed_ev = omashop.alerts.diff_orders(mut snaps, ord1, 300u64)
+    assert seed_ev.len() == 0u64
+    assert snaps.len() == 1u64
+
+    let ord2: Vec<omashop.model.ShopOrder> = [
+        omashop.model.ShopOrder {
+            id: "ord_1"
+            order_number: "#1042"
+            merchant_name: "Matic Robots"
+            status: "Out for delivery"
+            total_formatted: "$1,495"
+            created_at: "2026-12-25"
+            items_summary: "Matic Robot Vacuum"
+            tracking_url: "https://track.example.com/1042"
+            active: true
+        }
+    ]
+    let tr_ev = omashop.alerts.diff_orders(mut snaps, ord2, 400u64)
+    assert tr_ev.len() == 1u64
+    assert tr_ev[0u64].kind == "order_status"
+    assert tr_ev[0u64].body == "Confirmed -> Out for delivery"
+    assert snaps[0u64].status == "Out for delivery"
+}
+
+test "reducer toggles watchlist and preserves visual image across filter changes" {
+    let s = omashop.state.AppState.new("https://upgraded.living", omashop.theme.Palette.default_dark())
+    let sample = r#"{"picks":[{"slug":"p1","category":"sleep","categoryLabel":"Sleep","slot":"mask","name":"Blackout Mask","brand":"Manta","evidenceGrade":"A","unitCostLabel":"$35 once","priceCents":3500,"priceFormatted":"$35","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Manta","buyChannel":"shopify-ucp","buyUrl":"https://manta.com/p/mask","checkoutUrl":"https://manta.com/cart/1:1","isDirectShopifyLink":true,"verdict":"Zero eye pressure.","shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1"}]}"#
+    let _ = s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(sample)), "test")
+
+    let fx_w1 = omashop.state.reduce(mut s, .ToggleWatchSelected)
+    assert s.watchlist.len() == 1u64
+    assert s.is_watching_key("p1")
+    assert fx_w1.len() == 1u64
+
+    let fx_w2 = omashop.state.reduce(mut s, .ToggleWatchSelected)
+    assert s.watchlist.len() == 0u64
+    assert !s.is_watching_key("p1")
+    assert fx_w2.len() == 1u64
+
+    // Active visual search re-dispatches FetchVisualSearch on ToggleAnimalFree
+    s.tab = .Search
+    s.search_image_mime = "image/jpeg"
+    s.search_image_b64 = "Zm9v"
+    let fx_vis = omashop.state.reduce(mut s, .ToggleAnimalFree)
+    assert fx_vis.len() == 1u64
+    assert !s.search_animal_free
+
+    let _ = omashop.state.reduce(mut s, .ClearVisualSearch)
+    assert s.search_image_b64.is_empty()
 }

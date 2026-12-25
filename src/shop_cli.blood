@@ -119,3 +119,33 @@ pub fn run_sync(args: Vec<str>, timeout_ms: u64) -> Result<Vec<u8>, str> needs {
     let err_txt = std.text.from_utf8_slice(out.stderr) catch { _ => "shop CLI failed" }
     .Err(err_txt)
 }
+
+/// Runs a subprocess synchronously and succeeds whenever exit code is 0 (even with empty stdout).
+pub fn run_ok(args: Vec<str>, timeout_ms: u64) -> Result<Vec<u8>, str> needs { std.sys.Process } {
+    if args.is_empty() { return .Err("empty command") }
+    let prog = args[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() {
+        rest.push(args[i].clone())
+    }
+    let cmd = std.sys.Command {
+        program: prog
+        args: rest
+        cwd: ""
+        env: .None
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: timeout_ms * 1_000_000u64
+        raw_win_args: .None
+    }
+    let out = std.sys.run_bytes(cmd, 8u64 * 1024u64 * 1024u64) catch { e => return .Err("command failed (${e})") }
+    if out.timed_out {
+        return .Err("command timed out")
+    }
+    let ok_exit = std.sys.Exit.Code { code: 0u8 }
+    if out.status == ok_exit {
+        return .Ok(out.stdout)
+    }
+    let err_txt = std.text.from_utf8_slice(out.stderr) catch { _ => "command exited non-zero" }
+    .Err(if err_txt.trim().is_empty() { "command exited non-zero" } else { err_txt.trim() })
+}

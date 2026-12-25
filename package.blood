@@ -15,5 +15,10 @@ Package {
             libs: ["curl"]
             ld_flags: ["-pthread"]
         }
+        macos: Link {
+            c_sources: ["csrc/omashop_ffi.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["curl"]
+        }
     } }
 }

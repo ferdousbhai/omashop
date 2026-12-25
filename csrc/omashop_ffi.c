@@ -12,7 +12,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef __APPLE__
 #include <sys/eventfd.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -191,10 +193,12 @@ static int do_exec_argv(
     }
 
     int pfd[2];
-    if (pipe2(pfd, O_CLOEXEC) != 0) {
+    if (pipe(pfd) != 0) {
         free(copy);
         return -4;
     }
+    fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -309,9 +313,9 @@ read_done:
     return 0;
 }
 
-// Non-blocking background worker pool (2 threads) with eventfd wakeup for ui.app.Runner.
-#define BG_WORKERS 2
-#define BG_MAX_Q 64
+// Non-blocking background worker pool (6 threads for fast gallery thumbnails) with wakeup fd.
+#define BG_WORKERS 6
+#define BG_MAX_Q 128
 
 typedef struct BgJob {
     uint64_t job_id;
@@ -338,7 +342,11 @@ static pthread_mutex_t g_bg_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_bg_cv = PTHREAD_COND_INITIALIZER;
 static int g_bg_inited = 0;
 static int g_bg_stop = 0;
+#ifdef __APPLE__
+static int g_bg_pipe[2] = { -1, -1 };
+#else
 static int g_bg_efd = -1;
+#endif
 static pthread_t g_bg_threads[BG_WORKERS];
 static BgJob *g_q_head = NULL;
 static BgJob *g_q_tail = NULL;
@@ -346,11 +354,19 @@ static BgDone *g_d_head = NULL;
 static BgDone *g_d_tail = NULL;
 
 static void bg_signal_fd(void) {
+#ifdef __APPLE__
+    if (g_bg_pipe[1] >= 0) {
+        uint8_t one = 1;
+        ssize_t ignored = write(g_bg_pipe[1], &one, sizeof(one));
+        (void)ignored;
+    }
+#else
     if (g_bg_efd >= 0) {
         uint64_t one = 1;
         ssize_t ignored = write(g_bg_efd, &one, sizeof(one));
         (void)ignored;
     }
+#endif
 }
 
 static void *bg_worker_loop(void *arg) {
@@ -418,21 +434,38 @@ static void *bg_worker_loop(void *arg) {
 int32_t omashop_bg_init(void) {
     pthread_mutex_lock(&g_bg_mu);
     if (g_bg_inited) {
+#ifdef __APPLE__
+        int fd = g_bg_pipe[0];
+#else
         int fd = g_bg_efd;
+#endif
         pthread_mutex_unlock(&g_bg_mu);
         return fd;
     }
+#ifdef __APPLE__
+    if (pipe(g_bg_pipe) != 0) {
+        pthread_mutex_unlock(&g_bg_mu);
+        return -1;
+    }
+    for (int i = 0; i < 2; i++) {
+        fcntl(g_bg_pipe[i], F_SETFD, FD_CLOEXEC);
+        int fl = fcntl(g_bg_pipe[i], F_GETFL, 0);
+        if (fl >= 0) fcntl(g_bg_pipe[i], F_SETFL, fl | O_NONBLOCK);
+    }
+    int fd = g_bg_pipe[0];
+#else
     g_bg_efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (g_bg_efd < 0) {
         pthread_mutex_unlock(&g_bg_mu);
         return -1;
     }
+    int fd = g_bg_efd;
+#endif
     g_bg_stop = 0;
     for (int i = 0; i < BG_WORKERS; i++) {
         pthread_create(&g_bg_threads[i], NULL, bg_worker_loop, NULL);
     }
     g_bg_inited = 1;
-    int fd = g_bg_efd;
     pthread_mutex_unlock(&g_bg_mu);
     return fd;
 }
@@ -502,11 +535,18 @@ int32_t omashop_bg_poll_meta(
     uint64_t *out_job_id, uint32_t *out_kind, int64_t *out_status, uint64_t *out_len
 ) {
     pthread_mutex_lock(&g_bg_mu);
+#ifdef __APPLE__
+    if (g_bg_pipe[0] >= 0) {
+        uint8_t drain[64];
+        while (read(g_bg_pipe[0], drain, sizeof(drain)) > 0) {}
+    }
+#else
     if (g_bg_efd >= 0) {
         uint64_t drain = 0;
         ssize_t ignored = read(g_bg_efd, &drain, sizeof(drain));
         (void)ignored;
     }
+#endif
     BgDone *d = g_d_head;
     if (!d) {
         pthread_mutex_unlock(&g_bg_mu);
@@ -570,10 +610,15 @@ int32_t omashop_bg_shutdown(void) {
         free(d);
     }
     g_d_tail = NULL;
+#ifdef __APPLE__
+    if (g_bg_pipe[0] >= 0) { close(g_bg_pipe[0]); g_bg_pipe[0] = -1; }
+    if (g_bg_pipe[1] >= 0) { close(g_bg_pipe[1]); g_bg_pipe[1] = -1; }
+#else
     if (g_bg_efd >= 0) {
         close(g_bg_efd);
         g_bg_efd = -1;
     }
+#endif
     g_bg_inited = 0;
     pthread_mutex_unlock(&g_bg_mu);
     return 0;
@@ -606,8 +651,13 @@ int32_t omashop_open_url(const uint8_t *url_ptr, size_t url_len) {
                 dup2(dn, STDERR_FILENO);
                 close(dn);
             }
+#ifdef __APPLE__
+            char *argv[] = { "open", url, NULL };
+            execvp("open", argv);
+#else
             char *argv[] = { "xdg-open", url, NULL };
             execvp("xdg-open", argv);
+#endif
             _exit(127);
         }
         _exit(0);

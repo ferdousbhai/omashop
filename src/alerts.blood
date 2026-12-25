@@ -1,0 +1,629 @@
+namespace omashop.alerts
+
+// Desktop-native features that set Omashop apart on Linux/Omarchy:
+// 1. Visual search from Wayland clipboard (`wl-paste`) or screen snip (`slurp` + `grim`),
+//    resized and JPEG-encoded in 100% pure Blood (`pkg/image`).
+// 2. Local watchlist & Shop delivery alerts with JSON persistence in `$XDG_DATA_HOME/omashop/`,
+//    deterministic price-drop / restock / order-status diffing, `notify-send` desktop alerts,
+//    and opt-in 15-minute `systemd --user` timer management.
+
+pub struct PreparedImage {
+    pub content_type: str
+    pub base64_data: str
+    pub preview_w: u32
+    pub preview_h: u32
+    pub preview_rgba: Vec<u8>
+    pub jpeg_bytes_len: u64
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if !xdg.is_empty() {
+        return "${xdg}/omashop"
+    }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "${home}/.local/share/omashop"
+}
+
+pub fn ensure_data_dir() needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Fs.make_dir_all(data_dir()) catch { _ => {} }
+}
+
+/// Resizes and encodes any PNG/JPEG/WebP/GIF/BMP image in pure Blood into a compact JPEG
+/// suitable for Shopify Global Catalog multi-modal `like.image` search (strictly <= 850 KB base64)
+/// plus a <= 96px RGBA preview for the Vulkan search banner.
+pub fn prepare_visual_query_image(raw: [u8]) -> Result<PreparedImage, str> {
+    if raw.is_empty() {
+        return .Err("No image bytes found")
+    }
+    let img = image.decode(raw, image.Caps.default()) catch {
+        _ => return .Err("Unsupported or corrupted image data")
+    }
+    if img.w == 0u32 || img.h == 0u32 {
+        return .Err("Empty image dimensions")
+    }
+
+    // Build compact <= 96px RGBA preview for the Vulkan UI header
+    let prev_max: u32 = 96u32
+    let prev = if img.w > prev_max || img.h > prev_max {
+        let pw = if img.w >= img.h { prev_max } else { ((img.w.to_u64() * prev_max.to_u64()) / img.h.to_u64()).to_u32() }
+        let ph = if img.h >= img.w { prev_max } else { ((img.h.to_u64() * prev_max.to_u64()) / img.w.to_u64()).to_u32() }
+        let pw2 = if pw == 0u32 { 1u32 } else { pw }
+        let ph2 = if ph == 0u32 { 1u32 } else { ph }
+        image.resize(img, pw2, ph2) catch { _ => img.clone() }
+    } else {
+        img.clone()
+    }
+
+    // Downscale query image to max 512px longest edge, flatten alpha on white, encode JPEG 4:2:0
+    let max_dim: u32 = 512u32
+    let scaled = if img.w > max_dim || img.h > max_dim {
+        let nw = if img.w >= img.h { max_dim } else { ((img.w.to_u64() * max_dim.to_u64()) / img.h.to_u64()).to_u32() }
+        let nh = if img.h >= img.w { max_dim } else { ((img.h.to_u64() * max_dim.to_u64()) / img.w.to_u64()).to_u32() }
+        let nw2 = if nw == 0u32 { 1u32 } else { nw }
+        let nh2 = if nh == 0u32 { 1u32 } else { nh }
+        image.resize(img, nw2, nh2) catch { _ => img }
+    } else {
+        img
+    }
+    let flat = image.flatten_rgba(scaled, 0xffffffu32) catch { _ => scaled }
+    let jpg = image.jpeg_encode_420(flat, 82u32) catch {
+        _ => return .Err("Failed to encode JPEG query image")
+    }
+    if jpg.len() > 620000u64 {
+        let smaller = image.resize(flat, 320u32, 320u32) catch { _ => flat }
+        jpg = image.jpeg_encode_420(smaller, 68u32) catch {
+            _ => return .Err("Failed to compress JPEG query image")
+        }
+    }
+    let b64 = omashop.model.base64_encode(jpg)
+    if b64.is_empty() || b64.len() > 880000u64 {
+        return .Err("Encoded image exceeds 880 KB upload limit")
+    }
+    .Ok(PreparedImage {
+        content_type: "image/jpeg"
+        base64_data: b64
+        preview_w: prev.w
+        preview_h: prev.h
+        preview_rgba: prev.pixels
+        jpeg_bytes_len: jpg.len()
+    })
+}
+
+/// Static cross-platform argv reading raw image bytes from clipboard:
+/// - Linux (Wayland/Omarchy): `wl-paste` (image/* or file:// URI)
+/// - macOS: `pngpaste` if present, else AppleScript `the clipboard as «class PNGf»` / JPEG
+pub fn argv_clipboard_image() -> Vec<str> {
+    let script = r#"set -eu
+if [ "$(uname -s)" = "Darwin" ]; then
+  if command -v pngpaste >/dev/null 2>&1; then
+    exec pngpaste -
+  fi
+  tmp="$(mktemp -t omashop-clip.XXXXXX)"
+  trap 'rm -f "$tmp"' EXIT
+  if osascript -e "set f to open for access POSIX file \"$tmp\" with write permission" \
+               -e 'set eof f to 0' \
+               -e 'try' \
+               -e '  write (the clipboard as «class PNGf») to f' \
+               -e 'on error' \
+               -e '  write (the clipboard as JPEG picture) to f' \
+               -e 'end try' \
+               -e 'close access f' >/dev/null 2>&1 && [ -s "$tmp" ]; then
+    cat "$tmp"
+    exit 0
+  fi
+  exit 2
+fi
+types="$(wl-paste --list-types 2>/dev/null || true)"
+for mime in image/jpeg image/png image/webp image/bmp; do
+  if printf '%s\n' "$types" | grep -qx "$mime"; then
+    exec wl-paste --no-newline --type "$mime"
+  fi
+done
+if printf '%s\n' "$types" | grep -qx "text/uri-list"; then
+  uri="$(wl-paste --no-newline --type text/uri-list 2>/dev/null | head -n1 | tr -d '\r')"
+  case "$uri" in
+    file://*)
+      p="${uri#file://}"
+      p="${p//%20/ }"
+      if [ -f "$p" ]; then
+        exec cat "$p"
+      fi
+      ;;
+  esac
+fi
+exit 2"#
+    ["/bin/sh", "-c", script]
+}
+
+/// Static cross-platform argv capturing an interactive screen region:
+/// - Linux (Hyprland/Wayland): `slurp` + `grim`
+/// - macOS: native `screencapture -i -t jpg`
+pub fn argv_snip_screen() -> Vec<str> {
+    let script = r#"set -eu
+if [ "$(uname -s)" = "Darwin" ]; then
+  tmp="$(mktemp -t omashop-snip.XXXXXX).jpg"
+  trap 'rm -f "$tmp"' EXIT
+  screencapture -i -x -t jpg "$tmp" || exit 2
+  [ -s "$tmp" ] || exit 2
+  cat "$tmp"
+  exit 0
+fi
+geom="$(slurp)"
+[ -n "$geom" ] || exit 2
+exec grim -g "$geom" -t jpeg -q 85 -"#
+    ["/bin/sh", "-c", script]
+}
+
+/// Fires a cross-platform desktop notification (`notify-send` on Linux, `osascript` on macOS).
+pub fn argv_notify(title: str, body: str) -> Vec<str> {
+    let script = r#"if [ "$(uname -s)" = "Darwin" ]; then
+  exec osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2"
+else
+  exec notify-send -a Omashop -i omashop "$1" "$2"
+fi"#
+    ["/bin/sh", "-c", script, "omashop-notify", title.clone(), body.clone()]
+}
+
+/// Sends a desktop notification synchronously (used by `omashop alerts check --notify`).
+pub fn send_notification_sync(title: str, body: str) needs { std.sys.Process } {
+    let _ = omashop.shop.run_ok(argv_notify(title, body), 3000u64)
+}
+
+pub fn serialize_watchlist_json(items: Vec<omashop.model.WatchItem>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"items\":[")
+    for i in 0..items.len() {
+        if i > 0u64 { b.push_byte(44u8) }
+        let it = items[i]
+        b.push_str("{\"key\":")
+        b.push_str(omashop.model.json_quote(it.key))
+        b.push_str(",\"slug\":")
+        b.push_str(omashop.model.json_quote(it.slug))
+        b.push_str(",\"shopifyProductId\":")
+        b.push_str(omashop.model.json_quote(it.shopify_product_id))
+        b.push_str(",\"shopifyVariantId\":")
+        b.push_str(omashop.model.json_quote(it.shopify_variant_id))
+        b.push_str(",\"name\":")
+        b.push_str(omashop.model.json_quote(it.name))
+        b.push_str(",\"merchantName\":")
+        b.push_str(omashop.model.json_quote(it.merchant_name))
+        b.push_str(",\"currency\":")
+        b.push_str(omashop.model.json_quote(it.currency))
+        b.push_str(",\"baselinePriceCents\":")
+        b.push_u64(it.baseline_price_cents)
+        b.push_str(",\"lastPriceCents\":")
+        b.push_u64(it.last_price_cents)
+        b.push_str(",\"lastAvailable\":")
+        b.push_str(if it.last_available { "true" } else { "false" })
+        b.push_str(",\"targetPriceCents\":")
+        b.push_u64(it.target_price_cents)
+        b.push_str(",\"buyUrl\":")
+        b.push_str(omashop.model.json_quote(it.buy_url))
+        b.push_str(",\"buyChannel\":")
+        b.push_str(omashop.model.json_quote(it.buy_channel))
+        b.push_str(",\"lastCheckedSecs\":")
+        b.push_u64(it.last_checked_secs)
+        b.push_byte(125u8)
+    }
+    b.push_str("]}\n")
+    b.to_str() catch { _ => "{\"items\":[]}\n" }
+}
+
+pub fn parse_watchlist_json(bytes: [u8]) -> Vec<omashop.model.WatchItem> {
+    let out: Vec<omashop.model.WatchItem> = []
+    let root = std.json.Cursor.new(bytes)
+    let .Some(arr) = (root.opt_field("items") catch { _ => .None }) else { return out }
+    let mut_arr = arr
+    while (mut_arr.next_elem() catch { _ => .None }) is .Some(it) {
+        let key = it.str_or("key", "") catch { _ => "" }
+        if key.is_empty() { continue }
+        out.push(omashop.model.WatchItem {
+            key
+            slug: it.str_or("slug", "") catch { _ => "" }
+            shopify_product_id: it.str_or("shopifyProductId", "") catch { _ => "" }
+            shopify_variant_id: it.str_or("shopifyVariantId", "") catch { _ => "" }
+            name: it.str_or("name", "Watched item") catch { _ => "Watched item" }
+            merchant_name: it.str_or("merchantName", "") catch { _ => "" }
+            currency: it.str_or("currency", "USD") catch { _ => "USD" }
+            baseline_price_cents: it.u64_or("baselinePriceCents", 0u64) catch { _ => 0u64 }
+            last_price_cents: it.u64_or("lastPriceCents", 0u64) catch { _ => 0u64 }
+            last_available: it.bool_or("lastAvailable", true) catch { _ => true }
+            target_price_cents: it.u64_or("targetPriceCents", 0u64) catch { _ => 0u64 }
+            buy_url: it.str_or("buyUrl", "") catch { _ => "" }
+            buy_channel: it.str_or("buyChannel", "shopify-ucp") catch { _ => "shopify-ucp" }
+            last_checked_secs: it.u64_or("lastCheckedSecs", 0u64) catch { _ => 0u64 }
+        })
+    }
+    out
+}
+
+pub fn serialize_order_snapshots_json(items: Vec<omashop.model.OrderSnapshot>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"orders\":[")
+    for i in 0..items.len() {
+        if i > 0u64 { b.push_byte(44u8) }
+        let o = items[i]
+        b.push_str("{\"id\":")
+        b.push_str(omashop.model.json_quote(o.id))
+        b.push_str(",\"orderNumber\":")
+        b.push_str(omashop.model.json_quote(o.order_number))
+        b.push_str(",\"merchantName\":")
+        b.push_str(omashop.model.json_quote(o.merchant_name))
+        b.push_str(",\"status\":")
+        b.push_str(omashop.model.json_quote(o.status))
+        b.push_str(",\"trackingUrl\":")
+        b.push_str(omashop.model.json_quote(o.tracking_url))
+        b.push_byte(125u8)
+    }
+    b.push_str("]}\n")
+    b.to_str() catch { _ => "{\"orders\":[]}\n" }
+}
+
+pub fn parse_order_snapshots_json(bytes: [u8]) -> Vec<omashop.model.OrderSnapshot> {
+    let out: Vec<omashop.model.OrderSnapshot> = []
+    let root = std.json.Cursor.new(bytes)
+    let .Some(arr) = (root.opt_field("orders") catch { _ => .None }) else { return out }
+    let mut_arr = arr
+    while (mut_arr.next_elem() catch { _ => .None }) is .Some(it) {
+        let id = it.str_or("id", "") catch { _ => "" }
+        if id.is_empty() { continue }
+        out.push(omashop.model.OrderSnapshot {
+            id
+            order_number: it.str_or("orderNumber", "") catch { _ => "" }
+            merchant_name: it.str_or("merchantName", "") catch { _ => "" }
+            status: it.str_or("status", "") catch { _ => "" }
+            tracking_url: it.str_or("trackingUrl", "") catch { _ => "" }
+        })
+    }
+    out
+}
+
+pub fn serialize_alerts_json(events: Vec<omashop.model.AlertEvent>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"alerts\":[")
+    let max_n = if events.len() > 40u64 { 40u64 } else { events.len() }
+    for i in 0..max_n {
+        if i > 0u64 { b.push_byte(44u8) }
+        let ev = events[i]
+        b.push_str("{\"kind\":")
+        b.push_str(omashop.model.json_quote(ev.kind))
+        b.push_str(",\"key\":")
+        b.push_str(omashop.model.json_quote(ev.key))
+        b.push_str(",\"title\":")
+        b.push_str(omashop.model.json_quote(ev.title))
+        b.push_str(",\"body\":")
+        b.push_str(omashop.model.json_quote(ev.body))
+        b.push_str(",\"url\":")
+        b.push_str(omashop.model.json_quote(ev.url))
+        b.push_str(",\"createdSecs\":")
+        b.push_u64(ev.created_secs)
+        b.push_byte(125u8)
+    }
+    b.push_str("]}\n")
+    b.to_str() catch { _ => "{\"alerts\":[]}\n" }
+}
+
+pub fn parse_alerts_json(bytes: [u8]) -> Vec<omashop.model.AlertEvent> {
+    let out: Vec<omashop.model.AlertEvent> = []
+    let root = std.json.Cursor.new(bytes)
+    let .Some(arr) = (root.opt_field("alerts") catch { _ => .None }) else { return out }
+    let mut_arr = arr
+    while (mut_arr.next_elem() catch { _ => .None }) is .Some(it) {
+        let title = it.str_or("title", "") catch { _ => "" }
+        if title.is_empty() { continue }
+        out.push(omashop.model.AlertEvent {
+            kind: it.str_or("kind", "info") catch { _ => "info" }
+            key: it.str_or("key", "") catch { _ => "" }
+            title
+            body: it.str_or("body", "") catch { _ => "" }
+            url: it.str_or("url", "") catch { _ => "" }
+            created_secs: it.u64_or("createdSecs", 0u64) catch { _ => 0u64 }
+        })
+    }
+    out
+}
+
+pub fn load_watchlist() -> Vec<omashop.model.WatchItem> needs { std.sys.Env, std.sys.Fs } {
+    let path = "${data_dir()}/watchlist.json"
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { return [] }
+    let bytes = std.sys.Fs.read(path) catch { _ => return [] }
+    parse_watchlist_json(bytes)
+}
+
+pub fn save_watchlist(items: Vec<omashop.model.WatchItem>) needs { std.sys.Env, std.sys.Fs } {
+    ensure_data_dir()
+    let txt = serialize_watchlist_json(items)
+    std.sys.write_text("${data_dir()}/watchlist.json", txt) catch { _ => {} }
+}
+
+pub fn load_order_snapshots() -> Vec<omashop.model.OrderSnapshot> needs { std.sys.Env, std.sys.Fs } {
+    let path = "${data_dir()}/order_states.json"
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { return [] }
+    let bytes = std.sys.Fs.read(path) catch { _ => return [] }
+    parse_order_snapshots_json(bytes)
+}
+
+pub fn save_order_snapshots(items: Vec<omashop.model.OrderSnapshot>) needs { std.sys.Env, std.sys.Fs } {
+    ensure_data_dir()
+    let txt = serialize_order_snapshots_json(items)
+    std.sys.write_text("${data_dir()}/order_states.json", txt) catch { _ => {} }
+}
+
+pub fn load_alerts() -> Vec<omashop.model.AlertEvent> needs { std.sys.Env, std.sys.Fs } {
+    let path = "${data_dir()}/alerts.json"
+    if !(std.sys.Fs.exists(path) catch { _ => false }) { return [] }
+    let bytes = std.sys.Fs.read(path) catch { _ => return [] }
+    parse_alerts_json(bytes)
+}
+
+pub fn save_alerts(events: Vec<omashop.model.AlertEvent>) needs { std.sys.Env, std.sys.Fs } {
+    ensure_data_dir()
+    let txt = serialize_alerts_json(events)
+    std.sys.write_text("${data_dir()}/alerts.json", txt) catch { _ => {} }
+}
+
+/// Prepends new alerts in front of existing alerts, capping history at 40 entries.
+pub fn merge_alerts(new_events: Vec<omashop.model.AlertEvent>, existing: Vec<omashop.model.AlertEvent>) -> Vec<omashop.model.AlertEvent> {
+    let out: Vec<omashop.model.AlertEvent> = []
+    for ev in new_events {
+        if out.len() < 40u64 { out.push(ev.clone()) }
+    }
+    for ev in existing {
+        if out.len() < 40u64 { out.push(ev.clone()) }
+    }
+    out
+}
+
+/// Pure diff engine: updates watched items against live curated picks and/or Shopify lookup offers,
+/// emitting alerts for restocks, target-price hits, and meaningful price drops (>= $1 or >= 3%).
+pub fn diff_watchlist(
+    mut items: Vec<omashop.model.WatchItem>,
+    picks: Vec<omashop.model.Pick>,
+    offers: Vec<omashop.model.SearchOffer>,
+    now_secs: u64,
+) -> Vec<omashop.model.AlertEvent> {
+    let events: Vec<omashop.model.AlertEvent> = []
+    for i in 0..items.len() {
+        let live_found = false
+        let live_price: u64 = 0u64
+        let live_cur = items[i].currency.clone()
+        let live_avail = items[i].last_available
+        let live_url = items[i].buy_url.clone()
+        let live_merch = items[i].merchant_name.clone()
+
+        if !items[i].slug.is_empty() {
+            for p in picks {
+                if p.slug == items[i].slug {
+                    live_found = true
+                    live_price = p.price_cents
+                    if !p.currency.is_empty() { live_cur = p.currency.clone() }
+                    live_avail = p.available
+                    if !p.checkout_url.is_empty() {
+                        live_url = p.checkout_url.clone()
+                    } else if !p.buy_url.is_empty() {
+                        live_url = p.buy_url.clone()
+                    }
+                    if !p.merchant_name.is_empty() { live_merch = p.merchant_name.clone() }
+                    break
+                }
+            }
+        }
+        if !live_found && !items[i].shopify_product_id.is_empty() {
+            for off in offers {
+                if off.shopify_product_id == items[i].shopify_product_id {
+                    live_found = true
+                    live_price = off.price_cents
+                    if !off.currency.is_empty() { live_cur = off.currency.clone() }
+                    live_avail = off.available
+                    if !off.checkout_url.is_empty() {
+                        live_url = off.checkout_url.clone()
+                    } else if !off.product_url.is_empty() {
+                        live_url = off.product_url.clone()
+                    }
+                    if !off.merchant_name.is_empty() { live_merch = off.merchant_name.clone() }
+                    break
+                }
+            }
+        }
+        if !live_found { continue }
+
+        let prev_price = items[i].last_price_cents
+        let prev_avail = items[i].last_available
+        let target = items[i].target_price_cents
+
+        if !prev_avail && live_avail {
+            events.push(omashop.model.AlertEvent {
+                kind: "restock"
+                key: items[i].key.clone()
+                title: "Back in stock: ${items[i].name}"
+                body: "${omashop.model.format_money(live_price, live_cur)} at ${live_merch}"
+                url: live_url.clone()
+                created_secs: now_secs
+            })
+        }
+
+        if live_price > 0u64 && target > 0u64 && live_price <= target && (prev_price == 0u64 || prev_price > target) {
+            events.push(omashop.model.AlertEvent {
+                kind: "target_hit"
+                key: items[i].key.clone()
+                title: "Target price hit: ${items[i].name}"
+                body: "Now ${omashop.model.format_money(live_price, live_cur)} (target <= ${omashop.model.format_money(target, live_cur)})"
+                url: live_url.clone()
+                created_secs: now_secs
+            })
+        } else if live_price > 0u64 && prev_price > live_price {
+            let diff = prev_price - live_price
+            let pct = (diff * 100u64) / prev_price
+            if diff >= 100u64 || pct >= 3u64 {
+                events.push(omashop.model.AlertEvent {
+                    kind: "price_drop"
+                    key: items[i].key.clone()
+                    title: "Price drop: ${items[i].name}"
+                    body: "${omashop.model.format_money(prev_price, live_cur)} -> ${omashop.model.format_money(live_price, live_cur)} (-${pct}%)"
+                    url: live_url.clone()
+                    created_secs: now_secs
+                })
+            }
+        }
+
+        if items[i].baseline_price_cents == 0u64 && live_price > 0u64 {
+            items[i].baseline_price_cents = live_price
+        }
+        if live_price > 0u64 {
+            items[i].last_price_cents = live_price
+        }
+        items[i].currency = live_cur
+        items[i].last_available = live_avail
+        items[i].buy_url = live_url
+        items[i].merchant_name = live_merch
+        items[i].last_checked_secs = now_secs
+    }
+    events
+}
+
+/// Pure diff engine for Shop orders: records unseen orders silently and emits an `order_status`
+/// alert whenever an existing order's fulfillment status transitions.
+pub fn diff_orders(
+    mut snaps: Vec<omashop.model.OrderSnapshot>,
+    live_orders: Vec<omashop.model.ShopOrder>,
+    now_secs: u64,
+) -> Vec<omashop.model.AlertEvent> {
+    let events: Vec<omashop.model.AlertEvent> = []
+    for ord in live_orders {
+        if ord.id.is_empty() { continue }
+        let matched = false
+        for j in 0..snaps.len() {
+            if snaps[j].id == ord.id {
+                matched = true
+                let old_lo = omashop.model.to_lower_ascii(snaps[j].status.trim())
+                let new_lo = omashop.model.to_lower_ascii(ord.status.trim())
+                if !old_lo.is_empty() && !new_lo.is_empty() && old_lo != new_lo {
+                    events.push(omashop.model.AlertEvent {
+                        kind: "order_status"
+                        key: ord.id.clone()
+                        title: "Order ${ord.order_number} (${ord.merchant_name})"
+                        body: "${snaps[j].status} -> ${ord.status}"
+                        url: ord.tracking_url.clone()
+                        created_secs: now_secs
+                    })
+                }
+                snaps[j].status = ord.status.clone()
+                if !ord.tracking_url.is_empty() {
+                    snaps[j].tracking_url = ord.tracking_url.clone()
+                }
+                break
+            }
+        }
+        if !matched {
+            snaps.push(omashop.model.OrderSnapshot {
+                id: ord.id.clone()
+                order_number: ord.order_number.clone()
+                merchant_name: ord.merchant_name.clone()
+                status: ord.status.clone()
+                tracking_url: ord.tracking_url.clone()
+            })
+        }
+    }
+    events
+}
+
+/// Checks if the optional 15-minute background alert timer is currently enabled
+/// (systemd user timer on Linux, LaunchAgent plist on macOS).
+pub fn is_alerts_timer_enabled() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return false }
+    if std.sys.Fs.exists("/System/Library/CoreServices") catch { _ => false } {
+        return std.sys.Fs.exists("${home}/Library/LaunchAgents/com.ferdousbhai.omashop.alerts.plist") catch { _ => false }
+    }
+    let link = "${home}/.config/systemd/user/timers.target.wants/omashop-alerts.timer"
+    std.sys.Fs.exists(link) catch { _ => false }
+}
+
+/// Installs and enables (or disables) the opt-in 15-minute background price/delivery alert job
+/// (`systemd --user` on Linux, `launchd` LaunchAgent on macOS).
+pub fn set_alerts_timer_enabled(enable: bool) -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() {
+        return .Err("HOME is not set")
+    }
+    let is_mac = std.sys.Fs.exists("/System/Library/CoreServices") catch { _ => false }
+    if is_mac {
+        let dir = "${home}/Library/LaunchAgents"
+        let plist_path = "${dir}/com.ferdousbhai.omashop.alerts.plist"
+        if enable {
+            std.sys.Fs.make_dir_all(dir) catch { _ => return .Err("Cannot create ~/Library/LaunchAgents") }
+            let bin_path = if (std.sys.Fs.exists("/usr/local/bin/omashop") catch { _ => false }) {
+                "/usr/local/bin/omashop"
+            } else {
+                "${home}/.local/bin/omashop"
+            }
+            let plist = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.ferdousbhai.omashop.alerts</string>
+  <key>ProgramArguments</key>
+  <array><string>${bin_path}</string><string>alerts</string><string>check</string><string>--notify</string></array>
+  <key>StartInterval</key><integer>900</integer>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+"""
+            std.sys.write_text(plist_path, plist) catch { _ => return .Err("Failed writing LaunchAgent plist") }
+            let _ = omashop.shop.run_ok(["launchctl", "unload", plist_path.clone()], 5000u64)
+            match omashop.shop.run_ok(["launchctl", "load", "-w", plist_path], 8000u64) {
+                .Ok(_) => .Ok("Enabled 15-minute Omashop price & delivery alerts")
+                .Err(e) => .Err("launchctl load failed: ${e}")
+            }
+        } else {
+            let _ = omashop.shop.run_ok(["launchctl", "unload", "-w", plist_path.clone()], 5000u64)
+            let _ = omashop.shop.run_ok(["rm", "-f", plist_path], 3000u64)
+            .Ok("Disabled Omashop background alert timer")
+        }
+    } else {
+        let unit_dir = "${home}/.config/systemd/user"
+        std.sys.Fs.make_dir_all(unit_dir) catch { _ => return .Err("Cannot create ~/.config/systemd/user") }
+
+        let bin_path = if (std.sys.Fs.exists("/usr/bin/omashop") catch { _ => false }) {
+            "/usr/bin/omashop"
+        } else {
+            "${home}/.local/bin/omashop"
+        }
+
+        if enable {
+            let svc = """
+[Unit]
+Description=Omashop watchlist price drop and Shop delivery alerts
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${bin_path} alerts check --notify
+"""
+            let tmr = """
+[Unit]
+Description=Check Omashop watchlist and Shop deliveries every 15 minutes
+
+[Timer]
+OnBootSec=2m
+OnUnitActiveSec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+            std.sys.write_text("${unit_dir}/omashop-alerts.service", svc) catch { _ => return .Err("Failed writing omashop-alerts.service") }
+            std.sys.write_text("${unit_dir}/omashop-alerts.timer", tmr) catch { _ => return .Err("Failed writing omashop-alerts.timer") }
+            let _ = omashop.shop.run_ok(["systemctl", "--user", "daemon-reload"], 5000u64)
+            match omashop.shop.run_ok(["systemctl", "--user", "enable", "--now", "omashop-alerts.timer"], 8000u64) {
+                .Ok(_) => .Ok("Enabled 15-minute Omashop price & delivery alerts")
+                .Err(e) => .Err("systemctl enable failed: ${e}")
+            }
+        } else {
+            let _ = omashop.shop.run_ok(["systemctl", "--user", "disable", "--now", "omashop-alerts.timer"], 8000u64)
+            .Ok("Disabled Omashop background alert timer")
+        }
+    }
+}

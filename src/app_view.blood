@@ -1,92 +1,250 @@
 namespace omashop.view
 
-// Dense, Omarchy-themed Blood `pkg/ui` view for Omashop.
-// Follows live Omarchy `colors.toml` (light and dark) and Hyprland corner rounding.
+// Midjourney-inspired, gallery-first Blood `pkg/ui` view for Omashop.
+// Responsive multi-column visual product grid (2-5 columns via `v.width()`),
+// unified single-row top chrome, GPU gradients, squircle cards, floating glass pills,
+// and live Omarchy / macOS dark & light theme parity.
+
+priv fn calc_inspector_w(vw: f32) -> f32 {
+    if vw >= 1600.0 { 420.0 }
+    else if vw >= 1150.0 { 384.0 }
+    else { 340.0 }
+}
+
+priv fn calc_gallery_cols(vw: f32, inspector_w: f32) -> u64 {
+    let gw = vw - inspector_w - 30.0
+    if gw >= 1220.0 { 5u64 }
+    else if gw >= 930.0 { 4u64 }
+    else if gw >= 640.0 { 3u64 }
+    else if gw >= 400.0 { 2u64 }
+    else { 1u64 }
+}
+
+priv fn make_fr_tracks(cols: u64) -> Vec<ui.GridTrack> {
+    let out: Vec<ui.GridTrack> = Vec.with_capacity(cols)
+    for _ in 0..cols {
+        out.push(ui.GridTrack.Fr { n: 1.0 })
+    }
+    out
+}
+
+priv fn card_radius(p: omashop.theme.Palette) -> f32 {
+    if p.radius >= 4.0 { p.radius } else { 8.0 }
+}
+
+priv fn chip_radius(p: omashop.theme.Palette) -> f32 {
+    if p.radius >= 4.0 { p.small_radius() } else { 6.0 }
+}
+
+priv fn grade_color(p: omashop.theme.Palette, grade: str) -> ui.Color {
+    if grade == "A" { p.green }
+    else if grade == "B" { p.accent }
+    else { p.yellow }
+}
+
+priv fn draw_badge(mut v: ui.View<omashop.state.Msg>, key: str, text: str, box_st: ui.StyleId, txt_st: ui.StyleId) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: box_st }) { mut v =>
+        v.text("t", text, txt_st)
+    }
+}
 
 pub fn draw(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) {
+    let vw = v.width()
     let p = s.palette
-    let r = p.radius
-    let sr = p.small_radius()
+    let cr = card_radius(p)
+    let sr = chip_radius(p)
+    let inspector_w = calc_inspector_w(vw)
+    let cols = calc_gallery_cols(vw, inspector_w)
     let kt = p.kit_theme()
 
-    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let bg_deep = if p.light {
+        p.bg
+    } else {
+        ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(0x06070bu32, 1.0), 0.35)
+    }
+    let bar_bg = if p.light {
+        p.surface
+    } else {
+        ui.Color.mix_srgb(p.surface, p.bg, 0.25)
+    }
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.12 } else { 0.13 })
+    let seg_bg = if p.light {
+        p.surface_alt
+    } else {
+        ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(0x000000u32, 1.0), 0.28)
+    }
+
+    let root_st = v.style(ui.Style { bg: .Some(bg_deep) })
     let bar_st = v.style(ui.Style {
-        bg: .Some(p.surface)
+        bg: .Some(bar_bg)
         border_w: 1.0
-        border: .Some(p.border)
-        pad: ui.Insets.xy(14.0, 9.0)
+        border: .Some(hairline)
+        pad: ui.Insets.xy(12.0, 7.0)
     })
     let brand_st = v.style(ui.Style {
-        font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD }
+        font: ui.Font { size_pt: 14.5, face: ui.FACE_BOLD }
         color: .Some(p.fg_bright)
+    })
+    let accent_dot = v.style(ui.Style {
+        bg: .Some(p.accent)
+        corners: ui.CornerShape.Circle
     })
     let mono_muted = v.style(ui.Style {
-        font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO }
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_MONO }
         color: .Some(p.muted)
     })
+    let seg_wrap = v.style(ui.Style {
+        bg: .Some(seg_bg)
+        border_w: 1.0
+        border: .Some(hairline)
+        corners: ui.CornerShape.Capsule
+        pad: ui.Insets.all(2.0)
+    })
     let tab_idle = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 5.0)
-        radius: sr
-        bg: .Some(p.surface_alt)
-        hover_bg: .Some(p.selection)
+        pad: ui.Insets.xy(10.0, 4.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.surface_alt)
         color: .Some(p.fg)
-        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+        hover_color: .Some(p.fg_bright)
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
     })
     let tab_active = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 5.0)
-        radius: sr
+        pad: ui.Insets.xy(10.0, 4.0)
+        corners: ui.CornerShape.Capsule
         bg: .Some(p.accent)
         color: .Some(p.accent_fg)
-        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_SEMIBOLD }
     })
     let pill_btn = v.style(ui.Style {
-        pad: ui.Insets.xy(9.0, 5.0)
-        radius: sr
+        pad: ui.Insets.xy(9.0, 4.0)
+        corners: ui.CornerShape.Capsule
         bg: .Some(p.surface_alt)
         hover_bg: .Some(p.selection)
         border_w: 1.0
-        border: .Some(p.border)
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
         color: .Some(p.fg_bright)
-        font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO }
+    })
+    let pill_alert = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 4.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(p.green)
+        color: .Some(ui.Color.from_rgb(0x0b0e14u32, 1.0))
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_BOLD }
+    })
+    let header_field = v.style(ui.Style {
+        bg: .Some(seg_bg)
+        border_w: 1.0
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        pad: ui.Insets.xy(10.0, 4.0)
+        color: .Some(p.fg_bright)
+        font: ui.Font { size_pt: 12.0 }
     })
     let footer_st = v.style(ui.Style {
-        bg: .Some(p.surface)
+        bg: .Some(bar_bg)
         border_w: 1.0
-        border: .Some(p.border)
-        pad: ui.Insets.xy(14.0, 6.0)
+        border: .Some(hairline)
+        pad: ui.Insets.xy(12.0, 4.0)
     })
 
-    // Global keyboard shortcuts (Ctrl+Q quits, 1-4 tabs, j/k or Up/Down navigate, Esc closes modal, ? help)
+    // Global keyboard shortcuts
     v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods { cmd: true }, .Quit)
     v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseOverlay)
     v.key(ui.KeyIn.Char { ch: 63u32 }, ui.Mods { shift: true }, .ToggleHelp)
     v.key(ui.KeyIn.F { n: 1u8 }, ui.Mods {}, .ToggleHelp)
     v.key(ui.KeyIn.Down, ui.Mods {}, .NextItem)
+    v.key(ui.KeyIn.Right, ui.Mods {}, .NextItem)
     v.key(ui.KeyIn.Up, ui.Mods {}, .PrevItem)
+    v.key(ui.KeyIn.Left, ui.Mods {}, .PrevItem)
     v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, .SelectTab { tab: .Curated })
     v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, .SelectTab { tab: .Stacks })
     v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, .SelectTab { tab: .Search })
     v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods { cmd: true }, .SelectTab { tab: .Orders })
     v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods { cmd: true }, .OpenOverlay { overlay: .Bag })
+    v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true }, .OpenOverlay { overlay: .Watchlist })
+    v.key(ui.KeyIn.Char { ch: 100u32 }, ui.Mods { cmd: true }, .ToggleWatchSelected)
+    v.key(ui.KeyIn.Char { ch: 105u32 }, ui.Mods { cmd: true }, .PasteVisualSearch)
+    v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, .PasteVisualSearch)
+    v.key(ui.KeyIn.Char { ch: 86u32 }, ui.Mods { cmd: true, shift: true }, .PasteVisualSearch)
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, shift: true }, .SnipVisualSearch)
+    v.key(ui.KeyIn.Char { ch: 83u32 }, ui.Mods { cmd: true, shift: true }, .SnipVisualSearch)
     v.key(ui.KeyIn.Char { ch: 114u32 }, ui.Mods { cmd: true }, .RefreshCurated)
 
     v.stack("root-stack", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            // Top bar
+            // Unified sleek top bar: brand + live inline search + segmented tabs + actions
             v.row("topbar", ui.Box { w: .Fill, align: .Center, gap: 8.0, style: bar_st }) { mut v =>
+                v.col("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: accent_dot }) { _ => {} }
                 v.text("brand", "OMASHOP", brand_st)
-                v.text("tag", "animal-free index + shopify catalog", mono_muted)
-                v.space()
-                v.button_styled("tab-curated", "1 Curated (${s.picks.len()})", if s.tab == .Curated { tab_active } else { tab_idle }, .SelectTab { tab: .Curated })
-                v.button_styled("tab-stacks", "2 Stacks", if s.tab == .Stacks { tab_active } else { tab_idle }, .SelectTab { tab: .Stacks })
-                v.button_styled("tab-search", "3 Search All", if s.tab == .Search { tab_active } else { tab_idle }, .SelectTab { tab: .Search })
-                v.button_styled("tab-orders", "4 Orders", if s.tab == .Orders { tab_active } else { tab_idle }, .SelectTab { tab: .Orders })
-                let bag_n = s.bag_total_qty()
-                v.button_styled("btn-bag", "Bag (${bag_n})", pill_btn, .OpenOverlay { overlay: .Bag })
-                let acc_lbl = if s.account.signed_in {
-                    if !s.account.name.is_empty() { "Shop: ${s.account.name}" } else { "Shop Connected" }
+
+                // Contextual inline search field right in the header (eliminates stacked empty bars)
+                match s.tab {
+                    .Curated => {
+                        v.field(
+                            "hdr-curated-q",
+                            "Filter ${s.picks.len()} animal-free picks...",
+                            s.curated_filter,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: header_field },
+                            { move txt => .SetCuratedFilter { text: move txt } },
+                        )
+                    }
+                    .Search => {
+                        v.key(ui.KeyIn.Enter, ui.Mods {}, .RunSearch)
+                        v.field(
+                            "hdr-global-q",
+                            "Search millions of Shopify products (or Ctrl+I paste image)...",
+                            s.search_query,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: header_field },
+                            { move txt => .SetSearchQuery { text: move txt } },
+                        )
+                        v.button_styled("hdr-go", if s.loading_search { "..." } else { "Go" }, tab_active, .RunSearch)
+                    }
+                    .Orders => {
+                        v.field(
+                            "hdr-ord-q",
+                            "Filter Shop orders...",
+                            s.orders_query,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: header_field },
+                            { move txt => .SetOrdersQuery { text: move txt } },
+                        )
+                    }
+                    .Stacks => {
+                        v.text("hdr-st-tag", "Curated animal-free protocols vs overpriced equivalents", mono_muted)
+                        v.space()
+                    }
+                }
+
+                // Segmented navigation pills (hug tightly so search bar fills naturally)
+                v.row("seg-tabs", ui.Box { w: .Hug, align: .Center, gap: 2.0, style: seg_wrap }) { mut v =>
+                    v.button_styled("tab-curated", "Curated", if s.tab == .Curated { tab_active } else { tab_idle }, .SelectTab { tab: .Curated })
+                    v.button_styled("tab-stacks", "Stacks", if s.tab == .Stacks { tab_active } else { tab_idle }, .SelectTab { tab: .Stacks })
+                    v.button_styled("tab-search", "Search", if s.tab == .Search { tab_active } else { tab_idle }, .SelectTab { tab: .Search })
+                    v.button_styled("tab-orders", "Orders", if s.tab == .Orders { tab_active } else { tab_idle }, .SelectTab { tab: .Orders })
+                }
+
+                // Visual search quick trigger accessible from any tab
+                v.button_styled("btn-vis", if s.capturing_image { "Snip..." } else { "Visual" }, pill_btn, .PasteVisualSearch)
+
+                let watch_n = s.watchlist.len()
+                let watch_lbl = if s.unread_alerts > 0u64 {
+                    "Watch ${watch_n} !${s.unread_alerts}"
                 } else {
-                    "Connect Shop"
+                    "Watch ${watch_n}"
+                }
+                v.button_styled("btn-watch", watch_lbl, if s.unread_alerts > 0u64 { pill_alert } else { pill_btn }, .OpenOverlay { overlay: .Watchlist })
+
+                let bag_n = s.bag_total_qty()
+                v.button_styled("btn-bag", "Bag ${bag_n}", pill_btn, .OpenOverlay { overlay: .Bag })
+
+                let acc_lbl = if s.account.signed_in {
+                    if !s.account.name.is_empty() { s.account.name.clone() } else { "Shop" }
+                } else {
+                    "Connect"
                 }
                 v.button_styled("btn-acc", acc_lbl, pill_btn, .OpenOverlay { overlay: .Account })
                 v.button_styled("btn-help", "?", pill_btn, .ToggleHelp)
@@ -98,9 +256,9 @@ pub fn draw(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) {
                     bg: .Some(ui.Color.mix_srgb(p.bg, p.red, 0.22))
                     border_w: 1.0
                     border: .Some(p.red)
-                    pad: ui.Insets.xy(14.0, 6.0)
+                    pad: ui.Insets.xy(12.0, 5.0)
                 })
-                let err_txt = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0 } })
+                let err_txt = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 11.5 } })
                 v.row("errbar", ui.Box { w: .Fill, align: .Center, style: err_st }) { mut v =>
                     v.text("err-msg", s.error_banner, err_txt)
                     v.space()
@@ -108,212 +266,378 @@ pub fn draw(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) {
                 }
             }
 
-            // Main content body
-            v.col("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 10.0 }) { mut v =>
+            // Main gallery + studio inspector body
+            v.col("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(10.0, 8.0), gap: 8.0 }) { mut v =>
                 match s.tab {
-                    .Curated => draw_curated(s, mut v, r, sr)
-                    .Stacks => draw_stacks(s, mut v, r, sr)
-                    .Search => draw_search(s, mut v, r, sr)
-                    .Orders => draw_orders(s, mut v, r, sr)
+                    .Curated => draw_curated(s, mut v, cr, sr, inspector_w, cols)
+                    .Stacks => draw_stacks(s, mut v, cr, sr, inspector_w, cols)
+                    .Search => draw_search(s, mut v, cr, sr, inspector_w, cols)
+                    .Orders => draw_orders(s, mut v, cr, sr)
                 }
             }
 
-            // Compact Omarchy status bar
+            // Ultra-slim status footer
             v.row("footer", ui.Box { w: .Fill, align: .Center, gap: 12.0, style: footer_st }) { mut v =>
                 v.text("status", s.status_line, mono_muted)
                 v.space()
-                v.text("hints", "Ctrl+1-4 tabs  Up/Down move  Ctrl+B bag  Ctrl+R refresh  ? keys  Ctrl+Q quit", mono_muted)
+                v.text("hints", "Ctrl+1-4 tabs  Arrows browse  Ctrl+I visual  Ctrl+Shift+S snip  Ctrl+D watch  Ctrl+L alerts  ? keys", mono_muted)
             }
         }
 
         // Modal overlays
         if s.overlay != .None {
-            draw_overlay(s, mut v, r, sr, kt)
+            draw_overlay(s, mut v, cr, sr, kt)
         }
     }
 }
 
-priv fn draw_curated(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, r: f32, sr: f32) {
+priv fn draw_curated(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32, inspector_w: f32, cols: u64) {
     let p = s.palette
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
     let chip_idle = v.style(ui.Style {
-        pad: ui.Insets.xy(8.0, 4.0)
-        radius: sr
+        pad: ui.Insets.xy(9.0, 4.0)
+        corners: ui.CornerShape.Capsule
         bg: .Some(p.surface)
         hover_bg: .Some(p.selection)
         border_w: 1.0
-        border: .Some(p.border)
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
         color: .Some(p.fg)
-        font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
+        hover_color: .Some(p.fg_bright)
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
     })
     let chip_on = v.style(ui.Style {
-        pad: ui.Insets.xy(8.0, 4.0)
-        radius: sr
+        pad: ui.Insets.xy(9.0, 4.0)
+        corners: ui.CornerShape.Capsule
         bg: .Some(p.accent)
         color: .Some(p.accent_fg)
-        font: ui.Font { size_pt: 11.5, face: ui.FACE_SEMIBOLD }
-    })
-    let field_st = v.style(ui.Style {
-        bg: .Some(p.surface)
-        border_w: 1.0
-        border: .Some(p.border)
-        radius: sr
-        pad: ui.Insets.xy(10.0, 5.0)
-        color: .Some(p.fg_bright)
-        font: ui.Font { size_pt: 12.5 }
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
     })
 
-    // Filter toolbar: instant search + grade filter + jump to global search
-    v.row("curated-tools", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-        v.field(
-            "curated-filter",
-            "Filter 100 vetted animal-free picks...",
-            s.curated_filter,
-            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: field_st },
-            { move txt => .SetCuratedFilter { text: move txt } },
-        )
-        v.button_styled("g-a", "Grade A", if s.grade_filter == "A" { chip_on } else { chip_idle }, .SelectGrade { grade: "A" })
-        v.button_styled("g-b", "Grade B", if s.grade_filter == "B" { chip_on } else { chip_idle }, .SelectGrade { grade: "B" })
-        v.button_styled("g-c", "Grade C", if s.grade_filter == "C" { chip_on } else { chip_idle }, .SelectGrade { grade: "C" })
-        v.button_styled("to-global", "Search All Shopify ->", chip_idle, .SelectTab { tab: .Search })
-    }
-
-    // Category strip (all 11 pills cleanly in one compact row)
-    v.row("cat-row", ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+    // Single compact filter rail: categories on left, grade pills + global jump on right
+    v.row("cat-rail", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
         for i in 0..11u64 {
             let lbl = omashop.state.CATEGORY_LABELS[i]
             let st = if s.category_idx == i { chip_on } else { chip_idle }
             v.button_styled("cat-${i}", lbl, st, .SelectCategory { index: i })
         }
+        v.space()
+        v.button_styled("g-a", "A", if s.grade_filter == "A" { chip_on } else { chip_idle }, .SelectGrade { grade: "A" })
+        v.button_styled("g-b", "B", if s.grade_filter == "B" { chip_on } else { chip_idle }, .SelectGrade { grade: "B" })
+        v.button_styled("g-c", "C", if s.grade_filter == "C" { chip_on } else { chip_idle }, .SelectGrade { grade: "C" })
+        v.button_styled("to-global", "Global ->", chip_idle, .SelectTab { tab: .Search })
     }
 
-    // Two-pane split: left ledger (54%), right detail inspector (46%)
-    let panel_st = v.style(ui.Style {
-        bg: .Some(p.surface)
-        border_w: 1.0
-        border: .Some(p.border)
-        radius: r
-        clip_children: true
-    })
-    let row_idle = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 7.0)
+    // Visual gallery grid styles (Midjourney darkroom aesthetic)
+    let card_top = if p.light {
+        p.surface
+    } else {
+        ui.Color.mix_srgb(p.surface_alt, p.surface, 0.35)
+    }
+    let card_bot = p.surface
+    let card_idle = v.style(ui.Style {
+        corners: ui.CornerShape.Squircle
+        radius: cr
         bg: .Some(p.surface)
         hover_bg: .Some(p.surface_alt)
-        border_w: 0.0
-    })
-    let row_sel = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 7.0)
-        bg: .Some(p.selection)
+        gradient: .Some(ui.Gradient { from: card_top, to: card_bot, vertical: true, rim_alpha: 0.09 })
         border_w: 1.0
-        border: .Some(p.accent)
-        radius: sr
+        border: .Some(hairline)
+        hover_border: .Some(ui.Color.mix_srgb(p.border, p.accent, 0.65))
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: if p.light { 0.08 } else { 0.28 }
+        clip_children: true
     })
-    let name_st = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
-    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR } })
-    let price_st = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 12.5, face: ui.FACE_TABULAR_MONO } })
-    let grade_st = v.style(ui.Style {
-        pad: ui.Insets.xy(5.0, 2.0)
-        radius: sr
-        bg: .Some(p.surface_alt)
-        color: .Some(p.cyan)
-        font: ui.Font { size_pt: 10.5, face: ui.FACE_MONO }
+    let card_sel = v.style(ui.Style {
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        bg: .Some(p.selection)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.mix_srgb(p.surface_alt, p.accent, if p.light { 0.14 } else { 0.22 })
+            to: p.surface
+            vertical: true
+            rim_alpha: 0.24
+        })
+        border_w: 1.5
+        border: .Some(p.accent)
+        shadow_blur: 18.0
+        shadow_dy: 4.0
+        shadow_alpha: if p.light { 0.16 } else { 0.45 }
+        clip_children: true
+    })
+    let stage_st = v.style(ui.Style {
+        bg: .Some(if p.light { ui.Color.from_rgb(0xf6f7fau32, 1.0) } else { ui.Color.mix_srgb(p.bg, p.fg, 0.05) })
+        gradient: .Some(ui.Gradient {
+            from: if p.light { ui.Color.from_rgb(0xffffffu32, 1.0) } else { ui.Color.mix_srgb(p.surface_alt, p.fg, 0.06) }
+            to: if p.light { ui.Color.from_rgb(0xedf0f6u32, 1.0) } else { ui.Color.mix_srgb(p.surface, p.bg, 0.45) }
+            vertical: true
+            rim_alpha: 0.0
+        })
+        clip_children: true
+    })
+    let insp_panel = v.style(ui.Style {
+        bg: .Some(p.surface)
+        gradient: .Some(ui.Gradient { from: card_top, to: p.surface, vertical: true, rim_alpha: 0.08 })
+        border_w: 1.0
+        border: .Some(hairline)
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        clip_children: true
+    })
+    let price_st = v.style(ui.Style {
+        color: .Some(p.green)
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD }
+    })
+    let unit_st = v.style(ui.Style {
+        color: .Some(p.muted)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_MONO }
+    })
+    let badge_bg = if p.light { ui.Color.from_rgb(0xffffffu32, 0.94) } else { ui.Color.from_rgb(0x0b0e16u32, 0.84) }
+    let live_box = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 2.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(badge_bg)
+        border_w: 1.0
+        border: .Some(p.green)
+    })
+    let live_txt = v.style(ui.Style {
+        color: .Some(p.green)
+        font: ui.Font { size_pt: 8.5, face: ui.FACE_BOLD }
+    })
+    let watch_box = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 2.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(p.accent)
+    })
+    let watch_txt = v.style(ui.Style {
+        color: .Some(p.accent_fg)
+        font: ui.Font { size_pt: 8.5, face: ui.FACE_BOLD }
+    })
+    let name_st = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
+    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 10.5, face: ui.FACE_MONO } })
+    let ph_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 22.0, face: ui.FACE_BOLD } })
+    let img_frame = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+        corners: ui.CornerShape.Squircle
+        radius: 8.0
+        shadow_blur: 10.0
+        shadow_dy: 2.0
+        shadow_alpha: if p.light { 0.08 } else { 0.25 }
+        clip_children: true
+    })
+    let cap_div = v.style(ui.Style {
+        border_w: 0.0
+        pad: ui.Insets.xy(10.0, 8.0)
     })
 
-    v.row("curated-split", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-        // Left scrollable ledger
-        v.scroll("pick-list", ui.Box { w: .Fill, h: .Fill, style: panel_st, pad: ui.Insets.all(6.0), gap: 3.0 }) { mut v =>
+    v.row("curated-split", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        // Left responsive visual gallery grid (zero horizontal dead space!)
+        v.scroll("pick-gallery-scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
             if s.filtered_indices.is_empty() {
-                let empty_msg = if s.loading_picks { "Fetching curated index from upgraded.living..." } else { "No curated picks match that filter. Try Tab 3 to search all of Shopify." }
+                let empty_msg = if s.loading_picks {
+                    "Fetching curated index from upgraded.living..."
+                } else {
+                    "No curated picks match that filter. Try Search tab to search all of Shopify."
+                }
                 v.text("empty-picks", empty_msg, sub_st)
             } else {
-                let shown = if s.filtered_indices.len() > 120u64 { 120u64 } else { s.filtered_indices.len() }
-                for pos in 0..shown {
-                    let idx = s.filtered_indices[pos]
-                    let item = s.picks[idx]
-                    let st = if pos == s.selected_pick_pos { row_sel } else { row_idle }
-                    v.row_ix(pos, ui.Box { w: .Fill, align: .Center, gap: 8.0, style: st }) { mut v =>
-                        v.on_click(.SelectPick { index: pos })
-                        v.text("gr", item.evidence_grade, grade_st)
-                        v.col("meta", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                            v.text("nm", item.name, name_st)
-                            v.text("br", "${item.brand}  /  ${item.category_label}  /  ${item.unit_cost_label}", sub_st)
-                        }
-                        v.col("pr", ui.Box { w: .Hug, align: .End, gap: 1.0 }) { mut v =>
-                            v.text("pf", item.price_formatted, price_st)
-                            let src_lbl = if item.has_live_price { "LIVE" } else { "REF" }
-                            v.text("ps", src_lbl, sub_st)
+                let tracks = make_fr_tracks(cols)
+                v.grid("pick-grid", ui.Box { w: .Fill, gap: 9.0 }, tracks) { mut v =>
+                    let shown = if s.filtered_indices.len() > 100u64 { 100u64 } else { s.filtered_indices.len() }
+                    for pos in 0..shown {
+                        let idx = s.filtered_indices[pos]
+                        let item = s.picks[idx]
+                        let cst = if pos == s.selected_pick_pos { card_sel } else { card_idle }
+                        let gc = grade_color(p, item.evidence_grade)
+                        let grade_box = v.style(ui.Style {
+                            pad: ui.Insets.xy(6.0, 2.0)
+                            corners: ui.CornerShape.Capsule
+                            bg: .Some(badge_bg)
+                            border_w: 1.0
+                            border: .Some(gc)
+                        })
+                        let grade_txt = v.style(ui.Style {
+                            color: .Some(gc)
+                            font: ui.Font { size_pt: 9.0, face: ui.FACE_BOLD }
+                        })
+                        let watched = s.is_watching_key(item.slug)
+                        v.col_ix(pos, ui.Box { w: .Fill, style: cst }) { mut v =>
+                            v.on_click(.SelectPick { index: pos })
+                            // Visual product photo stage with crisp floating glass pills
+                            v.stack("stg", ui.Box { w: .Fill, h: .Fixed { pt: 146.0 }, style: stage_st }) { mut v =>
+                                v.col("imgc", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+                                    if !item.image_url.is_empty() && s.image_ids.lookup(item.image_url) is .Some(img_id) {
+                                        v.image_styled("im", ui.Size { w: 128.0, h: 128.0 }, img_id, img_frame)
+                                    } else {
+                                        v.text("ph", item.evidence_grade, ph_st)
+                                    }
+                                }
+                                v.row("topb", ui.Box { w: .Fill, pad: ui.Insets.all(7.0), align: .Center }) { mut v =>
+                                    draw_badge(mut v, "gb", item.evidence_grade, grade_box, grade_txt)
+                                    v.space()
+                                    if watched {
+                                        draw_badge(mut v, "wb", "WATCH", watch_box, watch_txt)
+                                    } else if item.has_live_price {
+                                        draw_badge(mut v, "lb", "LIVE", live_box, live_txt)
+                                    }
+                                }
+                            }
+                            // Crisp editorial caption: title, brand/category, high-contrast price + unit cost
+                            v.col("cap", ui.Box { w: .Fill, gap: 3.0, style: cap_div }) { mut v =>
+                                v.text("nm", omashop.model.truncate_label(item.name, 30u64), name_st)
+                                v.text("br", omashop.model.truncate_label("${item.brand} · ${item.category_label}", 32u64), sub_st)
+                                v.row("prrow", ui.Box { w: .Fill, align: .Baseline, gap: 6.0 }) { mut v =>
+                                    v.text("pr", item.price_formatted, price_st)
+                                    v.space()
+                                    v.text("uc", omashop.model.truncate_label(item.unit_cost_label, 18u64), unit_st)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Right detail inspector
-        v.scroll("pick-detail", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fill, style: panel_st, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+        // Right editorial studio dossier
+        v.scroll("pick-detail", ui.Box { w: .Fixed { pt: inspector_w }, h: .Fill, style: insp_panel, pad: ui.Insets.all(12.0), gap: 10.0 }) { mut v =>
             if s.selected_pick_index() is .Some(idx) {
-                draw_pick_inspector(s, s.picks[idx], mut v, sr)
+                draw_pick_inspector(s, s.picks[idx], mut v, cr, sr)
             } else {
-                v.text("no-sel", "Select a pick to inspect assay notes, pricing, and checkout.", sub_st)
+                v.text("no-sel", "Select any card to inspect lab evidence, pricing, and checkout.", sub_st)
             }
         }
     }
 }
 
-priv fn draw_pick_inspector(s: omashop.state.AppState, pick: omashop.model.Pick, mut v: ui.View<omashop.state.Msg>, sr: f32) {
+priv fn draw_pick_inspector(s: omashop.state.AppState, pick: omashop.model.Pick, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32) {
     let p = s.palette
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
+    let gc = grade_color(p, pick.evidence_grade)
     let h1 = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD } })
-    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let body = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.5 } })
-    let label = v.style(ui.Style { color: .Some(p.accent), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
-    let price_big = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 20.0, face: ui.FACE_TABULAR_MONO } })
-    let trap_st = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font { size_pt: 12.0 } })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
+    let body = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.0 } })
+    let label = v.style(ui.Style { color: .Some(p.accent), font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD } })
+    let price_big = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 21.0, face: ui.FACE_BOLD } })
+    let trap_st = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font { size_pt: 11.5 } })
     let btn_primary = v.style(ui.Style {
-        pad: ui.Insets.xy(12.0, 8.0)
+        pad: ui.Insets.xy(12.0, 9.0)
+        corners: ui.CornerShape.Squircle
         radius: sr
         bg: .Some(p.accent)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.mix_srgb(p.accent, ui.Color.from_rgb(0xffffffu32, 1.0), 0.14)
+            to: p.accent
+            vertical: true
+            rim_alpha: 0.2
+        })
         color: .Some(p.accent_fg)
         font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD }
     })
     let btn_sec = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 7.0)
+        pad: ui.Insets.xy(9.0, 6.0)
+        corners: ui.CornerShape.Squircle
         radius: sr
         bg: .Some(p.surface_alt)
         hover_bg: .Some(p.selection)
         border_w: 1.0
-        border: .Some(p.border)
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
         color: .Some(p.fg_bright)
-        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
     })
-    let img_frame = v.style(ui.Style {
+    let btn_watch_on = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0)
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        bg: .Some(ui.Color.mix_srgb(p.surface_alt, p.green, 0.25))
+        border_w: 1.0
+        border: .Some(p.green)
+        color: .Some(p.green)
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_SEMIBOLD }
+    })
+    let hero_stage = v.style(ui.Style {
+        bg: .Some(if p.light { ui.Color.from_rgb(0xf6f7fau32, 1.0) } else { ui.Color.mix_srgb(p.bg, p.fg, 0.05) })
+        gradient: .Some(ui.Gradient {
+            from: if p.light { ui.Color.from_rgb(0xffffffu32, 1.0) } else { ui.Color.mix_srgb(p.surface_alt, p.fg, 0.07) }
+            to: if p.light { ui.Color.from_rgb(0xe8ecf4u32, 1.0) } else { ui.Color.mix_srgb(p.bg, p.surface, 0.45) }
+            vertical: true
+            rim_alpha: 0.12
+        })
+        border_w: 1.0
+        border: .Some(hairline)
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        clip_children: true
+    })
+    let grade_box = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(if p.light { ui.Color.from_rgb(0xffffffu32, 0.94) } else { ui.Color.from_rgb(0x0b0e16u32, 0.84) })
+        border_w: 1.0
+        border: .Some(gc)
+    })
+    let grade_txt = v.style(ui.Style {
+        color: .Some(gc)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD }
+    })
+    let info_card = v.style(ui.Style {
         bg: .Some(p.surface_alt)
         border_w: 1.0
-        border: .Some(p.border)
+        border: .Some(hairline)
+        corners: ui.CornerShape.Squircle
         radius: sr
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let trap_card = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(p.surface_alt, p.yellow, if p.light { 0.10 } else { 0.08 }))
+        border_w: 1.0
+        border: .Some(ui.Color.mix_srgb(hairline, p.yellow, 0.45))
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let img_round = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+        corners: ui.CornerShape.Squircle
+        radius: 10.0
+        shadow_blur: 14.0
+        shadow_dy: 3.0
+        shadow_alpha: if p.light { 0.08 } else { 0.30 }
         clip_children: true
     })
 
-    // Header row: thumbnail + title + price
-    v.row("insp-head", ui.Box { w: .Fill, gap: 12.0, align: .Start }) { mut v =>
-        if !pick.image_url.is_empty() && s.image_ids.lookup(pick.image_url) is .Some(img_id) {
-            v.image_styled("thumb", ui.Size { w: 96.0, h: 96.0 }, img_id, img_frame)
-        } else {
-            v.col("thumb-ph", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 96.0 }, align: .Center, justify: .Center, style: img_frame }) { mut v =>
-                v.text("ph", pick.evidence_grade, h1)
+    // Studio Hero Stage
+    v.stack("hero-stg", ui.Box { w: .Fill, h: .Fixed { pt: 196.0 }, style: hero_stage }) { mut v =>
+        v.col("hero-c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+            if !pick.image_url.is_empty() && s.image_ids.lookup(pick.image_url) is .Some(img_id) {
+                v.image_styled("hero-img", ui.Size { w: 176.0, h: 176.0 }, img_id, img_round)
+            } else {
+                v.text("hero-ph", pick.evidence_grade, h1)
             }
         }
-        v.col("insp-title", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            v.text("t-cat", "${pick.category_label}  /  ${pick.slot}  /  GRADE ${pick.evidence_grade}", sub)
-            v.text("t-name", pick.name, h1)
-            v.text("t-brand", "${pick.brand}  via  ${pick.merchant_name}", sub)
-            v.row("t-price-row", ui.Box { w: .Fill, align: .Baseline, gap: 8.0 }) { mut v =>
-                v.text("t-price", pick.price_formatted, price_big)
-                if !pick.unit_cost_label.is_empty() {
-                    v.text("t-unit", pick.unit_cost_label, sub)
-                }
+        v.row("hero-ov", ui.Box { w: .Fill, pad: ui.Insets.all(8.0), align: .Center }) { mut v =>
+            draw_badge(mut v, "hero-g", "GRADE ${pick.evidence_grade}", grade_box, grade_txt)
+            v.space()
+            let watching = s.is_watching_key(pick.slug)
+            v.button_styled("hero-watch", if watching { "Watching" } else { "+ Watch" }, if watching { btn_watch_on } else { btn_sec }, .ToggleWatchSelected)
+        }
+    }
+
+    // Editorial title & tabular price block
+    v.col("insp-title", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.text("t-cat", "${pick.category_label}  ·  ${pick.slot}", sub)
+        v.text("t-name", pick.name, h1)
+        v.text("t-brand", "${pick.brand}  via  ${pick.merchant_name}", sub)
+        v.row("t-price-row", ui.Box { w: .Fill, align: .Baseline, gap: 8.0 }) { mut v =>
+            v.text("t-price", pick.price_formatted, price_big)
+            if !pick.unit_cost_label.is_empty() {
+                v.text("t-unit", pick.unit_cost_label, sub)
             }
         }
     }
 
-    // Action buttons (native Shop checkout + verbatim browser checkout + bag + compare + similar)
+    // Action deck
     v.row("actions-1", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
         let buy_lbl = if pick.buy_channel == "affiliate" || pick.shopify_variant_id.is_empty() {
             "Buy at Merchant"
@@ -321,7 +645,7 @@ priv fn draw_pick_inspector(s: omashop.state.AppState, pick: omashop.model.Pick,
             "Native Shop Checkout"
         }
         v.button_styled("act-native", buy_lbl, btn_primary, .StartSelectedNativeCheckout)
-        v.button_styled("act-open", "Open Checkout", btn_sec, .OpenSelectedBuy)
+        v.button_styled("act-open", "Web", btn_sec, .OpenSelectedBuy)
         if !pick.shopify_variant_id.is_empty() {
             v.button_styled("act-bag", "+ Bag", btn_sec, .AddSelectedToBag)
         }
@@ -338,105 +662,182 @@ priv fn draw_pick_inspector(s: omashop.state.AppState, pick: omashop.model.Pick,
     let info_line = ""
     if !pick.shipping_summary.is_empty() { info_line.push(pick.shipping_summary) }
     if pick.rating_count > 0u64 {
-        if !info_line.is_empty() { info_line.push("  |  ") }
+        if !info_line.is_empty() { info_line.push("  ·  ") }
         info_line.push("Rating ${pick.rating_value} (${pick.rating_count})")
     }
     if !pick.value_note.is_empty() {
-        if !info_line.is_empty() { info_line.push("  |  ") }
+        if !info_line.is_empty() { info_line.push("  ·  ") }
         info_line.push(pick.value_note)
     }
     if !info_line.is_empty() {
         v.text("meta-line", info_line, sub)
     }
 
-    // Editorial verdict, evidence, trap, why not others
-    v.text("lbl-verdict", "VERDICT", label)
-    v.text("val-verdict", pick.verdict, body)
+    // Structured assay cards
+    v.col("c-verdict", ui.Box { w: .Fill, gap: 4.0, style: info_card }) { mut v =>
+        v.text("lbl-verdict", "VERDICT", label)
+        v.text("val-verdict", pick.verdict, body)
+    }
 
     if !pick.overpriced_trap.is_empty() {
-        v.text("lbl-trap", "OVERPRICED TRAP AVOIDED", label)
-        v.text("val-trap", pick.overpriced_trap, trap_st)
+        v.col("c-trap", ui.Box { w: .Fill, gap: 4.0, style: trap_card }) { mut v =>
+            v.text("lbl-trap", "OVERPRICED TRAP AVOIDED", label)
+            v.text("val-trap", pick.overpriced_trap, trap_st)
+        }
     }
 
     if !pick.evidence.is_empty() {
-        v.text("lbl-ev", "HUMAN EVIDENCE", label)
-        v.text("val-ev", pick.evidence, body)
+        v.col("c-ev", ui.Box { w: .Fill, gap: 4.0, style: info_card }) { mut v =>
+            v.text("lbl-ev", "HUMAN EVIDENCE", label)
+            v.text("val-ev", pick.evidence, body)
+        }
     }
 
     if !pick.why_not_others.is_empty() {
-        v.text("lbl-why", "WHY NOT OTHERS", label)
-        v.text("val-why", pick.why_not_others, body)
+        v.col("c-why", ui.Box { w: .Fill, gap: 4.0, style: info_card }) { mut v =>
+            v.text("lbl-why", "WHY NOT OTHERS", label)
+            v.text("val-why", pick.why_not_others, body)
+        }
     }
 
     if !pick.certifications.is_empty() {
-        v.text("lbl-cert", "VERIFIED / ANIMAL-FREE", label)
-        v.text("val-cert", std.text.join(pick.certifications, "  |  "), sub)
+        v.col("c-cert", ui.Box { w: .Fill, gap: 4.0, style: info_card }) { mut v =>
+            v.text("lbl-cert", "VERIFIED / ANIMAL-FREE", label)
+            v.text("val-cert", std.text.join(pick.certifications, "  ·  "), sub)
+        }
     }
 
     if !pick.specs_keys.is_empty() {
-        v.text("lbl-specs", "SPECS", label)
-        let max_s = if pick.specs_keys.len() > 6u64 { 6u64 } else { pick.specs_keys.len() }
-        for i in 0..max_s {
-            v.row_ix(i, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-                v.text("k", pick.specs_keys[i], sub)
-                v.space()
-                v.text("v", pick.specs_vals[i], body)
+        v.col("c-specs", ui.Box { w: .Fill, gap: 4.0, style: info_card }) { mut v =>
+            v.text("lbl-specs", "SPECS", label)
+            let max_s = if pick.specs_keys.len() > 6u64 { 6u64 } else { pick.specs_keys.len() }
+            for i in 0..max_s {
+                v.row_ix(i, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                    v.text("k", pick.specs_keys[i], sub)
+                    v.space()
+                    v.text("v", pick.specs_vals[i], body)
+                }
             }
         }
     }
 }
 
-priv fn draw_stacks(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, r: f32, sr: f32) {
+priv fn draw_stacks(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32, inspector_w: f32, cols: u64) {
     let p = s.palette
-    let panel_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: r, clip_children: true })
-    let row_idle = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0), bg: .Some(p.surface), hover_bg: .Some(p.surface_alt) })
-    let row_sel = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0), bg: .Some(p.selection), border_w: 1.0, border: .Some(p.accent), radius: sr })
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
+    let stack_cols = if cols >= 4u64 { 3u64 } else if cols >= 2u64 { 2u64 } else { 1u64 }
+    let card_idle = v.style(ui.Style {
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.surface_alt)
+        gradient: .Some(ui.Gradient { from: p.surface_alt, to: p.surface, vertical: true, rim_alpha: 0.08 })
+        border_w: 1.0
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
+        pad: ui.Insets.all(14.0)
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: if p.light { 0.08 } else { 0.25 }
+    })
+    let card_sel = v.style(ui.Style {
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        bg: .Some(p.selection)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.mix_srgb(p.surface_alt, p.accent, 0.2)
+            to: p.surface
+            vertical: true
+            rim_alpha: 0.22
+        })
+        border_w: 1.5
+        border: .Some(p.accent)
+        pad: ui.Insets.all(14.0)
+        shadow_blur: 16.0
+        shadow_dy: 4.0
+        shadow_alpha: if p.light { 0.14 } else { 0.42 }
+    })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(hairline)
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        clip_children: true
+    })
+    let save_box = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(ui.Color.mix_srgb(p.surface_alt, p.green, 0.22))
+        border_w: 1.0
+        border: .Some(p.green)
+    })
+    let save_txt = v.style(ui.Style {
+        color: .Some(p.green)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD }
+    })
     let h1 = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD } })
-    let name_st = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD } })
-    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let body_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.5 } })
-    let green_st = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 13.0, face: ui.FACE_TABULAR_MONO } })
+    let name_st = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 14.0, face: ui.FACE_BOLD } })
+    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
+    let body_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.0 } })
+    let green_st = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD } })
     let btn_st = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 7.0)
+        pad: ui.Insets.xy(10.0, 8.0)
+        corners: ui.CornerShape.Squircle
         radius: sr
         bg: .Some(p.surface_alt)
         hover_bg: .Some(p.selection)
         border_w: 1.0
-        border: .Some(p.border)
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
         color: .Some(p.fg_bright)
-        font: ui.Font { size_pt: 12.0 }
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
     })
 
-    v.row("stacks-split", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-        v.scroll("stack-list", ui.Box { w: .Fill, h: .Fill, style: panel_st, pad: ui.Insets.all(6.0), gap: 4.0 }) { mut v =>
+    v.row("stacks-split", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        v.scroll("stack-list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
             if s.stacks.is_empty() {
-                v.text("st-empty", if s.loading_stacks { "Loading stacks..." } else { "No stacks loaded yet." }, sub_st)
+                v.text("st-empty", if s.loading_stacks { "Loading curated stacks..." } else { "No stacks loaded yet." }, sub_st)
             } else {
-                for i in 0..s.stacks.len() {
-                    let st_item = s.stacks[i]
-                    let rst = if i == s.selected_stack_idx { row_sel } else { row_idle }
-                    v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 10.0, style: rst }) { mut v =>
-                        v.on_click(.SelectStack { index: i })
-                        v.col("smeta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                            v.text("sn", st_item.name, name_st)
-                            v.text("ss", st_item.summary, sub_st)
-                        }
-                        v.col("spr", ui.Box { w: .Hug, align: .End }) { mut v =>
-                            v.text("st", st_item.total_formatted, green_st)
-                            if !st_item.savings_formatted.is_empty() {
-                                v.text("sv", "Save ${st_item.savings_formatted}", sub_st)
+                let tracks = make_fr_tracks(stack_cols)
+                v.grid("stack-grid", ui.Box { w: .Fill, gap: 10.0 }, tracks) { mut v =>
+                    for i in 0..s.stacks.len() {
+                        let st_item = s.stacks[i]
+                        let rst = if i == s.selected_stack_idx { card_sel } else { card_idle }
+                        v.col_ix(i, ui.Box { w: .Fill, gap: 8.0, style: rst }) { mut v =>
+                            v.on_click(.SelectStack { index: i })
+                            v.row("sh", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                                v.text("sn", st_item.name, name_st)
+                                v.space()
+                                if !st_item.savings_formatted.is_empty() {
+                                    draw_badge(mut v, "sv", "Save ${st_item.savings_formatted}", save_box, save_txt)
+                                }
+                            }
+                            v.text("ss", st_item.summary, body_st)
+                            v.row("sf", ui.Box { w: .Fill, align: .Baseline }) { mut v =>
+                                v.text("st", st_item.total_formatted, green_st)
+                                v.space()
+                                v.text("sc", "${st_item.pick_slugs.len()} vetted picks", sub_st)
                             }
                         }
                     }
                 }
             }
         }
-        v.scroll("stack-detail", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fill, style: panel_st, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+        v.scroll("stack-detail", ui.Box { w: .Fixed { pt: inspector_w }, h: .Fill, style: panel_st, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
             if s.selected_stack_idx < s.stacks.len() {
                 let st_item = s.stacks[s.selected_stack_idx]
                 v.text("sd-name", st_item.name, h1)
                 v.text("sd-sum", st_item.summary, body_st)
-                v.text("sd-tot", "Stack total: ${st_item.total_formatted}  vs  ${st_item.comparable_label}", green_st)
+                v.row("sd-tot-row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text("sd-tot", st_item.total_formatted, green_st)
+                    if !st_item.savings_formatted.is_empty() {
+                        draw_badge(mut v, "sd-sv", "Save ${st_item.savings_formatted}", save_box, save_txt)
+                    }
+                }
+                if !st_item.comparable_label.is_empty() {
+                    v.text("sd-cmp", "vs ${st_item.comparable_label} (${st_item.comparable_formatted})", sub_st)
+                }
                 v.text("sd-hdr", "INCLUDED PICKS (click to inspect & buy)", sub_st)
                 for i in 0..st_item.pick_slugs.len() {
                     let slug = st_item.pick_slugs[i]
@@ -448,70 +849,111 @@ priv fn draw_stacks(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>
     }
 }
 
-priv fn draw_search(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, r: f32, sr: f32) {
+priv fn draw_search(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32, inspector_w: f32, cols: u64) {
     let p = s.palette
-    let panel_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: r, clip_children: true })
-    let field_st = v.style(ui.Style {
-        bg: .Some(p.surface)
-        border_w: 1.0
-        border: .Some(p.border)
-        radius: sr
-        pad: ui.Insets.xy(10.0, 5.0)
-        color: .Some(p.fg_bright)
-        font: ui.Font { size_pt: 12.5 }
-    })
-    let btn_primary = v.style(ui.Style {
-        pad: ui.Insets.xy(12.0, 7.0)
-        radius: sr
-        bg: .Some(p.accent)
-        color: .Some(p.accent_fg)
-        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
-    })
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
     let chip_idle = v.style(ui.Style {
-        pad: ui.Insets.xy(8.0, 4.0)
-        radius: sr
+        pad: ui.Insets.xy(9.0, 4.0)
+        corners: ui.CornerShape.Capsule
         bg: .Some(p.surface)
         hover_bg: .Some(p.selection)
         border_w: 1.0
-        border: .Some(p.border)
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
         color: .Some(p.fg)
-        font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO }
     })
     let chip_on = v.style(ui.Style {
-        pad: ui.Insets.xy(8.0, 4.0)
-        radius: sr
+        pad: ui.Insets.xy(9.0, 4.0)
+        corners: ui.CornerShape.Capsule
         bg: .Some(p.accent)
         color: .Some(p.accent_fg)
-        font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD }
     })
-    let row_idle = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0), bg: .Some(p.surface), hover_bg: .Some(p.surface_alt) })
-    let row_sel = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0), bg: .Some(p.selection), border_w: 1.0, border: .Some(p.accent), radius: sr })
-    let name_st = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
-    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
-    let green_st = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 12.5, face: ui.FACE_TABULAR_MONO } })
+    let card_top = if p.light { p.surface } else { ui.Color.mix_srgb(p.surface_alt, p.surface, 0.35) }
+    let card_idle = v.style(ui.Style {
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        bg: .Some(p.surface)
+        hover_bg: .Some(p.surface_alt)
+        gradient: .Some(ui.Gradient { from: card_top, to: p.surface, vertical: true, rim_alpha: 0.09 })
+        border_w: 1.0
+        border: .Some(hairline)
+        hover_border: .Some(ui.Color.mix_srgb(p.border, p.accent, 0.65))
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: if p.light { 0.08 } else { 0.28 }
+        clip_children: true
+    })
+    let card_sel = v.style(ui.Style {
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        bg: .Some(p.selection)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.mix_srgb(p.surface_alt, p.accent, if p.light { 0.14 } else { 0.22 })
+            to: p.surface
+            vertical: true
+            rim_alpha: 0.24
+        })
+        border_w: 1.5
+        border: .Some(p.accent)
+        shadow_blur: 18.0
+        shadow_dy: 4.0
+        shadow_alpha: if p.light { 0.16 } else { 0.45 }
+        clip_children: true
+    })
+    let stage_st = v.style(ui.Style {
+        bg: .Some(if p.light { ui.Color.from_rgb(0xf6f7fau32, 1.0) } else { ui.Color.mix_srgb(p.bg, p.fg, 0.05) })
+        gradient: .Some(ui.Gradient {
+            from: if p.light { ui.Color.from_rgb(0xffffffu32, 1.0) } else { ui.Color.mix_srgb(p.surface_alt, p.fg, 0.06) }
+            to: if p.light { ui.Color.from_rgb(0xedf0f6u32, 1.0) } else { ui.Color.mix_srgb(p.surface, p.bg, 0.45) }
+            vertical: true
+            rim_alpha: 0.0
+        })
+        clip_children: true
+    })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        gradient: .Some(ui.Gradient { from: card_top, to: p.surface, vertical: true, rim_alpha: 0.08 })
+        border_w: 1.0
+        border: .Some(hairline)
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        clip_children: true
+    })
+    let name_st = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
+    let sub_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 10.5, face: ui.FACE_MONO } })
+    let price_st = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD } })
+    let ship_st = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 10.0, face: ui.FACE_MONO } })
+    let merch_box = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0)
+        corners: ui.CornerShape.Capsule
+        bg: .Some(ui.Color.from_rgb(0x0b0e16u32, 0.84))
+        border_w: 1.0
+        border: .Some(ui.Color.from_rgb(0xffffffu32, 0.16))
+    })
+    let merch_txt = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0xe8eefcu32, 1.0))
+        font: ui.Font { size_pt: 9.0, face: ui.FACE_MONO }
+    })
+    let img_round = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+        corners: ui.CornerShape.Squircle
+        radius: 8.0
+        shadow_blur: 10.0
+        shadow_dy: 2.0
+        shadow_alpha: if p.light { 0.08 } else { 0.25 }
+        clip_children: true
+    })
 
-    v.key(ui.KeyIn.Enter, ui.Mods {}, .RunSearch)
-
-    // Search input + Submit
-    v.row("search-bar", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-        v.field(
-            "global-q",
-            "Search all of Shopify Global Catalog (e.g. titanium kettle, organic linen sheets, vegan boots)...",
-            s.search_query,
-            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
-            { move txt => .SetSearchQuery { text: move txt } },
-        )
-        v.button_styled("do-search", if s.loading_search { "Searching..." } else { "Search Shopify" }, btn_primary, .RunSearch)
-    }
-
-    // Structured filters row (powered by Shopify Global Catalog filters)
-    v.row("search-filters", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+    // Single compact structured filter + visual search rail
+    v.row("search-filters", ui.Box { w: .Fill, align: .Center, gap: 5.0 }) { mut v =>
         v.button_styled("f-af", if s.search_animal_free { "Animal-Free: ON" } else { "Animal-Free: OFF" }, if s.search_animal_free { chip_on } else { chip_idle }, .ToggleAnimalFree)
         v.button_styled("f-cc", "${s.country}/${s.currency}", chip_idle, .CycleCountry)
         let sort_lbl = match s.search_sort {
             .Relevance => "Sort: Relevance"
-            .PriceAsc => "Sort: Price Low"
-            .PriceDesc => "Sort: Price High"
+            .PriceAsc => "Sort: $ Low"
+            .PriceDesc => "Sort: $ High"
         }
         v.button_styled("f-sort", sort_lbl, chip_idle, .CycleSearchSort)
         v.button_styled("p-any", "Any $", if s.search_max_price_cents == 0u64 { chip_on } else { chip_idle }, .SetSearchMaxPrice { cents: 0u64 })
@@ -519,35 +961,82 @@ priv fn draw_search(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>
         v.button_styled("p-50", "<=$50", if s.search_max_price_cents == 5000u64 { chip_on } else { chip_idle }, .SetSearchMaxPrice { cents: 5000u64 })
         v.button_styled("p-100", "<=$100", if s.search_max_price_cents == 10000u64 { chip_on } else { chip_idle }, .SetSearchMaxPrice { cents: 10000u64 })
         v.button_styled("p-250", "<=$250", if s.search_max_price_cents == 25000u64 { chip_on } else { chip_idle }, .SetSearchMaxPrice { cents: 25000u64 })
+        v.space()
+        v.button_styled("do-paste-img", if s.capturing_image { "Reading..." } else { "Paste Img (Ctrl+I)" }, chip_idle, .PasteVisualSearch)
+        v.button_styled("do-snip-img", "Snip Screen", chip_idle, .SnipVisualSearch)
     }
 
-    if !s.search_like_label.is_empty() {
-        v.text("like-banner", "Multi-modal similarity search like: ${s.search_like_label}", sub_st)
+    if !s.search_image_b64.is_empty() {
+        let vis_bar = v.style(ui.Style {
+            bg: .Some(p.surface)
+            gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(p.surface_alt, p.accent, 0.16), to: p.surface, vertical: false, rim_alpha: 0.14 })
+            border_w: 1.0
+            border: .Some(p.accent)
+            corners: ui.CornerShape.Squircle
+            radius: sr
+            pad: ui.Insets.xy(10.0, 6.0)
+        })
+        v.row("visual-banner", ui.Box { w: .Fill, align: .Center, gap: 10.0, style: vis_bar }) { mut v =>
+            if !s.search_image_preview_key.is_empty() && s.image_ids.lookup(s.search_image_preview_key) is .Some(img_id) {
+                v.image_styled("vis-thumb", ui.Size { w: 42.0, h: 42.0 }, img_id, img_round)
+            }
+            v.col("vis-meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                v.text("vis-t", "Visual similarity active: ${s.search_image_label}", name_st)
+                v.text("vis-s", "Type keywords in the top bar to refine (e.g. 'black', 'linen'), or adjust Animal-Free / Max $.", sub_st)
+            }
+            v.button_styled("vis-clr", "Clear Image", chip_idle, .ClearVisualSearch)
+        }
+    } else if !s.search_like_label.is_empty() {
+        v.row("like-row", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("like-banner", "Multi-modal similarity search like: ${s.search_like_label}", sub_st)
+            v.space()
+            v.button_styled("like-clr", "Clear", chip_idle, .ClearVisualSearch)
+        }
     }
 
-    v.row("search-split", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-        v.scroll("offer-list", ui.Box { w: .Fill, h: .Fill, style: panel_st, pad: ui.Insets.all(6.0), gap: 3.0 }) { mut v =>
+    v.row("search-split", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        v.scroll("offer-list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(2.0, 2.0), gap: 10.0 }) { mut v =>
             if s.search_offers.is_empty() {
                 let msg = if s.loading_search {
                     "Querying Shopify Global Catalog via upgraded.living..."
                 } else {
-                    "Search millions of Shopify merchants with live prices, stock, and native Shop checkout."
+                    "Type a search above, press Ctrl+I to paste any product photo, or click Snip Screen."
                 }
                 v.text("sr-empty", msg, sub_st)
             } else {
-                for i in 0..s.search_offers.len() {
-                    let off = s.search_offers[i]
-                    let rst = if i == s.selected_offer_idx { row_sel } else { row_idle }
-                    v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 8.0, style: rst }) { mut v =>
-                        v.on_click(.SelectSearchOffer { index: i })
-                        v.col("om", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                            v.text("ot", off.title, name_st)
-                            let detail = "${off.merchant_name}"
-                            if !off.variant_title.is_empty() { detail.push("  /  ${off.variant_title}") }
-                            if !off.shipping_summary.is_empty() { detail.push("  /  ${off.shipping_summary}") }
-                            v.text("os", detail, sub_st)
+                let tracks = make_fr_tracks(cols)
+                v.grid("offer-grid", ui.Box { w: .Fill, gap: 9.0 }, tracks) { mut v =>
+                    for i in 0..s.search_offers.len() {
+                        let off = s.search_offers[i]
+                        let cst = if i == s.selected_offer_idx { card_sel } else { card_idle }
+                        v.col_ix(i, ui.Box { w: .Fill, style: cst }) { mut v =>
+                            v.on_click(.SelectSearchOffer { index: i })
+                            v.stack("ostg", ui.Box { w: .Fill, h: .Fixed { pt: 146.0 }, style: stage_st }) { mut v =>
+                                v.col("oimgc", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+                                    if !off.image_url.is_empty() && s.image_ids.lookup(off.image_url) is .Some(img_id) {
+                                        v.image_styled("oim", ui.Size { w: 128.0, h: 128.0 }, img_id, img_round)
+                                    } else {
+                                        v.text("oph", "SHOP", sub_st)
+                                    }
+                                }
+                                v.row("otop", ui.Box { w: .Fill, pad: ui.Insets.all(7.0), align: .Center }) { mut v =>
+                                    draw_badge(mut v, "omb", omashop.model.truncate_label(off.merchant_name, 16u64), merch_box, merch_txt)
+                                    v.space()
+                                }
+                            }
+                            v.col("ocap", ui.Box { w: .Fill, pad: ui.Insets.xy(10.0, 8.0), gap: 3.0 }) { mut v =>
+                                v.text("ot", omashop.model.truncate_label(off.title, 30u64), name_st)
+                                let sub_line = if !off.variant_title.is_empty() { off.variant_title.clone() } else { off.merchant_domain.clone() }
+                                v.text("os", omashop.model.truncate_label(sub_line, 32u64), sub_st)
+                                v.row("oprow", ui.Box { w: .Fill, align: .Baseline, gap: 6.0 }) { mut v =>
+                                    v.text("opr", omashop.model.format_money(off.price_cents, off.currency), price_st)
+                                    v.space()
+                                    if !off.shipping_summary.is_empty() {
+                                        v.text("osh", omashop.model.truncate_label(off.shipping_summary, 16u64), ship_st)
+                                    }
+                                }
+                            }
                         }
-                        v.text("op", omashop.model.format_money(off.price_cents, off.currency), green_st)
                     }
                 }
                 if !s.search_next_cursor.is_empty() {
@@ -556,47 +1045,110 @@ priv fn draw_search(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>
             }
         }
 
-        v.scroll("offer-detail", ui.Box { w: .Fixed { pt: 460.0 }, h: .Fill, style: panel_st, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+        v.scroll("offer-detail", ui.Box { w: .Fixed { pt: inspector_w }, h: .Fill, style: panel_st, pad: ui.Insets.all(12.0), gap: 10.0 }) { mut v =>
             if s.selected_offer_idx < s.search_offers.len() {
-                draw_search_inspector(s, s.search_offers[s.selected_offer_idx], mut v, sr)
+                draw_search_inspector(s, s.search_offers[s.selected_offer_idx], mut v, cr, sr)
             } else {
-                v.text("sr-no-sel", "Select a search result to load options, add to bag, or check out via Shop.", sub_st)
+                v.text("sr-no-sel", "Select any result to load sizes/options, watch for price drops, or check out via Shop.", sub_st)
             }
         }
     }
 }
 
-priv fn draw_search_inspector(s: omashop.state.AppState, off: omashop.model.SearchOffer, mut v: ui.View<omashop.state.Msg>, sr: f32) {
+priv fn draw_search_inspector(s: omashop.state.AppState, off: omashop.model.SearchOffer, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32) {
     let p = s.palette
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
     let h1 = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 15.5, face: ui.FACE_BOLD } })
-    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let price_big = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 20.0, face: ui.FACE_TABULAR_MONO } })
-    let btn_primary = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
-    let btn_sec = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: sr, bg: .Some(p.surface_alt), hover_bg: .Some(p.selection), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0 } })
-    let btn_on = v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let img_frame = v.style(ui.Style { bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), radius: sr, clip_children: true })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
+    let price_big = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 21.0, face: ui.FACE_BOLD } })
+    let btn_primary = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 9.0)
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        bg: .Some(p.accent)
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.mix_srgb(p.accent, ui.Color.from_rgb(0xffffffu32, 1.0), 0.14)
+            to: p.accent
+            vertical: true
+            rim_alpha: 0.2
+        })
+        color: .Some(p.accent_fg)
+        font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD }
+    })
+    let btn_sec = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0)
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        bg: .Some(p.surface_alt)
+        hover_bg: .Some(p.selection)
+        border_w: 1.0
+        border: .Some(hairline)
+        hover_border: .Some(p.accent)
+        color: .Some(p.fg_bright)
+        font: ui.Font { size_pt: 11.5 }
+    })
+    let btn_on = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 5.0)
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        bg: .Some(p.accent)
+        color: .Some(p.accent_fg)
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
+    })
+    let btn_watch_on = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0)
+        corners: ui.CornerShape.Squircle
+        radius: sr
+        bg: .Some(ui.Color.mix_srgb(p.surface_alt, p.green, 0.25))
+        border_w: 1.0
+        border: .Some(p.green)
+        color: .Some(p.green)
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_SEMIBOLD }
+    })
+    let hero_stage = v.style(ui.Style {
+        bg: .Some(if p.light { ui.Color.from_rgb(0xf6f7fau32, 1.0) } else { ui.Color.mix_srgb(p.bg, p.fg, 0.05) })
+        gradient: .Some(ui.Gradient {
+            from: if p.light { ui.Color.from_rgb(0xffffffu32, 1.0) } else { ui.Color.mix_srgb(p.surface_alt, p.fg, 0.07) }
+            to: if p.light { ui.Color.from_rgb(0xe8ecf4u32, 1.0) } else { ui.Color.mix_srgb(p.bg, p.surface, 0.45) }
+            vertical: true
+            rim_alpha: 0.12
+        })
+        border_w: 1.0
+        border: .Some(hairline)
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        clip_children: true
+    })
+    let img_round = v.style(ui.Style { corners: ui.CornerShape.Squircle, radius: 8.0, clip_children: true })
 
-    v.row("s-head", ui.Box { w: .Fill, gap: 12.0, align: .Start }) { mut v =>
-        if !off.image_url.is_empty() && s.image_ids.lookup(off.image_url) is .Some(img_id) {
-            v.image_styled("sthumb", ui.Size { w: 96.0, h: 96.0 }, img_id, img_frame)
-        } else {
-            v.col("sthumb-ph", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 96.0 }, align: .Center, justify: .Center, style: img_frame }) { mut v =>
+    v.stack("s-hero", ui.Box { w: .Fill, h: .Fixed { pt: 196.0 }, style: hero_stage }) { mut v =>
+        v.col("sh-c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if !off.image_url.is_empty() && s.image_ids.lookup(off.image_url) is .Some(img_id) {
+                v.image_styled("sthumb", ui.Size { w: 180.0, h: 180.0 }, img_id, img_round)
+            } else {
                 v.text("sph", "SHOP", sub)
             }
         }
-        v.col("s-meta", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            v.text("s-merch", "${off.merchant_name} (${off.merchant_domain})", sub)
-            v.text("s-title", off.title, h1)
-            if !off.variant_title.is_empty() {
-                v.text("s-var", "Selected: ${off.variant_title}", sub)
-            }
-            v.text("s-price", omashop.model.format_money(off.price_cents, off.currency), price_big)
+        v.row("sh-ov", ui.Box { w: .Fill, pad: ui.Insets.all(8.0), align: .Center }) { mut v =>
+            v.space()
+            let wkey = if !off.shopify_product_id.is_empty() { off.shopify_product_id.clone() } else { off.product_url.clone() }
+            let watching = s.is_watching_key(wkey)
+            v.button_styled("s-watch", if watching { "Watching" } else { "+ Watch" }, if watching { btn_watch_on } else { btn_sec }, .ToggleWatchSelected)
         }
+    }
+
+    v.col("s-meta", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        v.text("s-merch", "${off.merchant_name}  (${off.merchant_domain})", sub)
+        v.text("s-title", off.title, h1)
+        if !off.variant_title.is_empty() {
+            v.text("s-var", "Selected: ${off.variant_title}", sub)
+        }
+        v.text("s-price", omashop.model.format_money(off.price_cents, off.currency), price_big)
     }
 
     v.row("s-act1", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
         v.button_styled("s-buy-native", "Native Shop Checkout", btn_primary, .StartSelectedNativeCheckout)
-        v.button_styled("s-buy-web", "Open Verbatim Checkout", btn_sec, .OpenSelectedBuy)
+        v.button_styled("s-buy-web", "Web", btn_sec, .OpenSelectedBuy)
         v.button_styled("s-bag", "+ Bag", btn_sec, .AddSelectedToBag)
     }
     v.row("s-act2", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
@@ -605,8 +1157,8 @@ priv fn draw_search_inspector(s: omashop.state.AppState, off: omashop.model.Sear
     }
 
     let extra = if off.available { "In stock" } else { "Out of stock" }
-    if !off.shipping_summary.is_empty() { extra.push("  |  ${off.shipping_summary}") }
-    if off.rating_count > 0u64 { extra.push("  |  Rating ${off.rating_value} (${off.rating_count})") }
+    if !off.shipping_summary.is_empty() { extra.push("  ·  ${off.shipping_summary}") }
+    if off.rating_count > 0u64 { extra.push("  ·  Rating ${off.rating_value} (${off.rating_count})") }
     v.text("s-info", extra, sub)
 
     if !s.variants.is_empty() {
@@ -622,23 +1174,23 @@ priv fn draw_search_inspector(s: omashop.state.AppState, off: omashop.model.Sear
     }
 }
 
-priv fn draw_orders(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, r: f32, sr: f32) {
+priv fn draw_orders(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32) {
     let p = s.palette
-    let panel_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: r, pad: ui.Insets.all(14.0) })
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
+    let panel_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(hairline), corners: ui.CornerShape.Squircle, radius: cr, pad: ui.Insets.all(16.0) })
     let h1 = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 16.0, face: ui.FACE_BOLD } })
     let body = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.5 } })
-    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let green = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 12.5, face: ui.FACE_TABULAR_MONO } })
-    let btn_primary = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
-    let chip_idle = v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let chip_on = v.style(ui.Style { pad: ui.Insets.xy(9.0, 5.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
-    let card_st = v.style(ui.Style { bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), radius: sr, pad: ui.Insets.xy(12.0, 9.0) })
-    let field_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(p.border), radius: sr, pad: ui.Insets.xy(10.0, 5.0), color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.5 } })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
+    let green = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 13.0, face: ui.FACE_BOLD } })
+    let btn_primary = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
+    let chip_idle = v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), corners: ui.CornerShape.Capsule, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(hairline), color: .Some(p.fg), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
+    let chip_on = v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), corners: ui.CornerShape.Capsule, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD } })
+    let card_st = v.style(ui.Style { bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(hairline), corners: ui.CornerShape.Squircle, radius: sr, pad: ui.Insets.xy(12.0, 10.0) })
 
     if !s.account.signed_in {
         v.col("ord-signin", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: panel_st }) { mut v =>
             v.text("os-h", "Native Shop Orders & Shipment Tracking", h1)
-            v.text("os-p", "Connect your Shop account (via the official Shopify shop CLI) to view active deliveries, saved addresses, and 1-click Shop Pay checkout.", body)
+            v.text("os-p", "Connect your Shop account (via the official Shopify shop CLI) to track active deliveries, get desktop delivery notifications, and check out with Shop Pay.", body)
             v.row("os-btns", ui.Box { gap: 8.0 }) { mut v =>
                 v.button_styled("os-connect", "Connect Shop Account", btn_primary, .StartShopLogin)
                 v.button_styled("os-check", "Check Sign-In Status", chip_idle, .RefreshAccount)
@@ -656,18 +1208,12 @@ priv fn draw_orders(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>
         return
     }
 
-    v.row("ord-tools", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-        v.field(
-            "ord-q",
-            "Filter orders by merchant, item, or order #...",
-            s.orders_query,
-            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: field_st },
-            { move txt => .SetOrdersQuery { text: move txt } },
-        )
+    v.row("ord-tools", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
         v.button_styled("oa-all", "All", if s.orders_activity == "all" { chip_on } else { chip_idle }, .SetOrdersActivity { activity: "all" })
         v.button_styled("oa-act", "Active", if s.orders_activity == "active" { chip_on } else { chip_idle }, .SetOrdersActivity { activity: "active" })
         v.button_styled("oa-past", "Past", if s.orders_activity == "past" { chip_on } else { chip_idle }, .SetOrdersActivity { activity: "past" })
-        v.button_styled("oa-ref", if s.loading_orders { "Refreshing..." } else { "Refresh" }, btn_primary, .RefreshOrders)
+        v.space()
+        v.button_styled("oa-ref", if s.loading_orders { "Refreshing..." } else { "Refresh Orders" }, btn_primary, .RefreshOrders)
     }
 
     v.scroll("ord-list", ui.Box { w: .Fill, h: .Fill, style: panel_st, gap: 8.0 }) { mut v =>
@@ -682,7 +1228,7 @@ priv fn draw_orders(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>
                         if !ord.items_summary.is_empty() {
                             v.text("oi", ord.items_summary, body)
                         }
-                        v.text("os", "${ord.status}  ${ord.created_at}", sub)
+                        v.text("os", "${ord.status}  ·  ${ord.created_at}", sub)
                     }
                     v.col("or", ui.Box { w: .Hug, align: .End, gap: 4.0 }) { mut v =>
                         if !ord.total_formatted.is_empty() {
@@ -698,42 +1244,49 @@ priv fn draw_orders(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>
     }
 }
 
-priv fn draw_overlay(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, r: f32, sr: f32, _kt: ui.tokens.Theme) {
+priv fn draw_overlay(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, cr: f32, sr: f32, _kt: ui.tokens.Theme) {
     let p = s.palette
     let backdrop = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(0x000000u32, 0.58))
+        bg: .Some(ui.Color.from_rgb(0x04060au32, 0.68))
         overlay: true
         blocks_input: true
     })
     let card = v.style(ui.Style {
         bg: .Some(p.bg)
+        gradient: .Some(ui.Gradient { from: p.surface_alt, to: p.bg, vertical: true, rim_alpha: 0.16 })
         border_w: 1.0
         border: .Some(p.accent)
-        radius: r
+        corners: ui.CornerShape.Squircle
+        radius: cr
+        shadow_blur: 28.0
+        shadow_dy: 10.0
+        shadow_alpha: 0.55
         pad: ui.Insets.all(16.0)
     })
     let h1 = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 15.5, face: ui.FACE_BOLD } })
-    let btn_close = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0), radius: sr, bg: .Some(p.surface_alt), color: .Some(p.fg_bright), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
+    let btn_close = v.style(ui.Style { pad: ui.Insets.xy(9.0, 4.0), corners: ui.CornerShape.Capsule, bg: .Some(p.surface_alt), color: .Some(p.fg_bright), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
 
     let title = match s.overlay {
         .Account => "Shop Account"
         .Bag => "Shopping Bag (${s.bag_total_qty()})"
+        .Watchlist => "Watchlist & Delivery Alerts (${s.watchlist.len()})"
         .Checkout => "Native Shop Checkout"
         .Compare => "Live Price Compare: ${s.compare_title}"
         .Help => "Omashop Keyboard Shortcuts"
         .None => ""
     }
     let width = match s.overlay {
-        .Help => 520.0
+        .Help => 560.0
         .Account => 520.0
         .Checkout => 560.0
         .Bag => 580.0
+        .Watchlist => 640.0
         .Compare => 600.0
         .None => 520.0
     }
 
     v.col("modal-bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop }) { mut v =>
-        v.col("modal-card", ui.Box { w: .Fixed { pt: width }, max_h: 560.0, gap: 10.0, style: card }) { mut v =>
+        v.col("modal-card", ui.Box { w: .Fixed { pt: width }, max_h: 580.0, gap: 10.0, style: card }) { mut v =>
             v.row("m-head", ui.Box { w: .Fill, align: .Center }) { mut v =>
                 v.text("m-title", title, h1)
                 v.space()
@@ -742,6 +1295,7 @@ priv fn draw_overlay(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg
             match s.overlay {
                 .Account => draw_account_body(s, mut v, sr)
                 .Bag => draw_bag_body(s, mut v, sr)
+                .Watchlist => draw_watchlist_body(s, mut v, sr)
                 .Checkout => draw_checkout_body(s, mut v, sr)
                 .Compare => draw_compare_body(s, mut v)
                 .Help => draw_help_body(s, mut v)
@@ -754,10 +1308,10 @@ priv fn draw_overlay(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg
 priv fn draw_account_body(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, sr: f32) {
     let p = s.palette
     let body = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.5 } })
-    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
     let green = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 12.5, face: ui.FACE_MONO } })
-    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
-    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0 } })
+    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
+    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0 } })
 
     if s.account.signed_in {
         v.text("a-ok", "Connected: ${s.account.name} (${s.account.email})", green)
@@ -792,11 +1346,11 @@ priv fn draw_bag_body(s: omashop.state.AppState, mut v: ui.View<omashop.state.Ms
     let body = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.5 } })
     let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
     let green = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 12.0, face: ui.FACE_TABULAR_MONO } })
-    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
-    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(7.0, 4.0), radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
+    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
+    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(7.0, 4.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
 
     if s.bag.is_empty() {
-        v.text("bag-empty", "Your bag is empty. Add any Shopify item from Curated or Search All.", sub)
+        v.text("bag-empty", "Your bag is empty. Add any Shopify item from Curated or Search.", sub)
     } else {
         let seen_merchants: Set<str> = Set.new()
         v.scroll("bag-scroll", ui.Box { w: .Fill, max_h: 360.0, gap: 6.0 }) { mut v =>
@@ -830,11 +1384,11 @@ priv fn draw_bag_body(s: omashop.state.AppState, mut v: ui.View<omashop.state.Ms
 priv fn draw_checkout_body(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, sr: f32) {
     let p = s.palette
     let body = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.5 } })
-    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO } })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
     let green = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 16.0, face: ui.FACE_TABULAR_MONO } })
     let warn = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font { size_pt: 12.0 } })
-    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
-    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0 } })
+    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
+    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(10.0, 7.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.0 } })
 
     if s.loading_checkout {
         v.text("co-load", "Preparing checkout via Shopify shop CLI...", sub)
@@ -849,11 +1403,11 @@ priv fn draw_checkout_body(s: omashop.state.AppState, mut v: ui.View<omashop.sta
             let breakdown = ""
             if !co.subtotal_formatted.is_empty() { breakdown.push("Subtotal ${co.subtotal_formatted}") }
             if !co.shipping_formatted.is_empty() {
-                if !breakdown.is_empty() { breakdown.push("  |  ") }
+                if !breakdown.is_empty() { breakdown.push("  ·  ") }
                 breakdown.push("Shipping ${co.shipping_formatted}")
             }
             if !co.tax_formatted.is_empty() {
-                if !breakdown.is_empty() { breakdown.push("  |  ") }
+                if !breakdown.is_empty() { breakdown.push("  ·  ") }
                 breakdown.push("Tax ${co.tax_formatted}")
             }
             if !breakdown.is_empty() {
@@ -913,15 +1467,89 @@ priv fn draw_compare_body(s: omashop.state.AppState, mut v: ui.View<omashop.stat
     }
 }
 
+priv fn draw_watchlist_body(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, sr: f32) {
+    let p = s.palette
+    let hairline = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.13 } else { 0.13 })
+    let body = v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
+    let sub = v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 10.5, face: ui.FACE_MONO } })
+    let green = v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 12.0, face: ui.FACE_BOLD } })
+    let warn = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font { size_pt: 10.5, face: ui.FACE_MONO } })
+    let accent_txt = v.style(ui.Style { color: .Some(p.accent), font: ui.Font { size_pt: 10.5, face: ui.FACE_BOLD } })
+    let btn_p = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.accent), color: .Some(p.accent_fg), font: ui.Font { size_pt: 11.5, face: ui.FACE_SEMIBOLD } })
+    let btn_s = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), corners: ui.CornerShape.Squircle, radius: sr, bg: .Some(p.surface_alt), border_w: 1.0, border: .Some(hairline), color: .Some(p.fg_bright), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO } })
+    let card_st = v.style(ui.Style { bg: .Some(p.surface), border_w: 1.0, border: .Some(hairline), corners: ui.CornerShape.Squircle, radius: sr, pad: ui.Insets.xy(10.0, 7.0) })
+
+    v.row("wl-tools", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+        v.button_styled("wl-chk", if s.checking_watchlist { "Checking..." } else { "Check Now" }, btn_p, .CheckWatchlistNow)
+        let tmr_lbl = if s.alerts_timer_enabled { "15m Desktop Alerts: ON" } else { "15m Desktop Alerts: OFF" }
+        v.button_styled("wl-tmr", tmr_lbl, if s.alerts_timer_enabled { btn_p } else { btn_s }, .ToggleAlertsTimer)
+        v.space()
+        if !s.alerts.is_empty() {
+            v.button_styled("wl-clr", "Clear Alerts", btn_s, .ClearAlerts)
+        }
+    }
+
+    v.text("wl-hdr", "WATCHED PRODUCTS (Ctrl+D on any card)", accent_txt)
+    if s.watchlist.is_empty() {
+        v.text("wl-empty", "No watched products yet. Press Ctrl+D or click + Watch on any card to track price drops and restocks.", sub)
+    } else {
+        v.scroll("wl-scroll", ui.Box { w: .Fill, max_h: 220.0, gap: 6.0 }) { mut v =>
+            for i in 0..s.watchlist.len() {
+                let w = s.watchlist[i]
+                v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 8.0, style: card_st }) { mut v =>
+                    v.col("wm", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        v.text("wt", w.name, body)
+                        let info = "${w.merchant_name}"
+                        if !w.last_available { info.push("  ·  OUT OF STOCK") }
+                        if w.baseline_price_cents > 0u64 && w.last_price_cents > 0u64 && w.last_price_cents < w.baseline_price_cents {
+                            let drop = w.baseline_price_cents - w.last_price_cents
+                            let pct = (drop * 100u64) / w.baseline_price_cents
+                            info.push("  ·  DOWN ${pct}% from ${omashop.model.format_money(w.baseline_price_cents, w.currency)}")
+                        }
+                        if w.target_price_cents > 0u64 {
+                            info.push("  ·  Target <= ${omashop.model.format_money(w.target_price_cents, w.currency)}")
+                        }
+                        v.text("ws", info, if !w.last_available { warn } else { sub })
+                    }
+                    v.text("wp", omashop.model.format_money(w.last_price_cents, w.currency), green)
+                    v.button_styled("wo", "Open", btn_s, .OpenWatchItem { index: i })
+                    v.button_styled("wr", "x", btn_s, .RemoveWatchItem { index: i })
+                }
+            }
+        }
+    }
+
+    v.text("al-hdr", "RECENT PRICE DROP, RESTOCK & DELIVERY ALERTS (${s.alerts.len()})", accent_txt)
+    if s.alerts.is_empty() {
+        v.text("al-empty", "No alerts yet. Omashop sends native desktop notifications when watched prices drop, items restock, or Shop orders ship/deliver.", sub)
+    } else {
+        v.scroll("al-scroll", ui.Box { w: .Fill, max_h: 170.0, gap: 5.0 }) { mut v =>
+            let lim = if s.alerts.len() > 12u64 { 12u64 } else { s.alerts.len() }
+            for i in 0..lim {
+                let ev = s.alerts[i]
+                v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 8.0, style: card_st }) { mut v =>
+                    v.col("am", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        v.text("at", ev.title, body)
+                        v.text("ab", ev.body, green)
+                    }
+                    v.text("ak", ev.kind, sub)
+                }
+            }
+        }
+    }
+}
+
 priv fn draw_help_body(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) {
     let p = s.palette
     let body = v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO } })
-    v.text("h1", "Ctrl+1 / 2 / 3 / 4   Switch Curated / Stacks / Search / Orders", body)
-    v.text("h2", "Up / Down            Navigate list items", body)
-    v.text("h3", "Enter (Search tab)   Search Shopify Global Catalog", body)
-    v.text("h4", "Ctrl+B               Open shopping bag", body)
-    v.text("h5", "Ctrl+R               Refresh live prices", body)
-    v.text("h6", "Esc                  Close modal / dismiss banner", body)
-    v.text("h7", "? or F1              Toggle this shortcut list", body)
-    v.text("h8", "Ctrl+Q               Quit Omashop", body)
+    v.text("h1", "Ctrl+1 / 2 / 3 / 4     Switch Curated / Stacks / Search / Orders", body)
+    v.text("h2", "Arrow keys             Browse product gallery", body)
+    v.text("h3", "Enter (Search tab)     Search Shopify Global Catalog", body)
+    v.text("h4", "Ctrl+I / Ctrl+Shift+V  Visual search from clipboard image", body)
+    v.text("h5", "Ctrl+Shift+S           Snip screen region for visual search", body)
+    v.text("h6", "Ctrl+D                 Watch / unwatch selected product", body)
+    v.text("h7", "Ctrl+L                 Open Watchlist & Delivery Alerts", body)
+    v.text("h8", "Ctrl+B                 Open shopping bag", body)
+    v.text("h9", "Ctrl+R                 Refresh live prices", body)
+    v.text("h10", "Esc / ? / Ctrl+Q       Close modal / Help / Quit", body)
 }

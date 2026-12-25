@@ -281,7 +281,7 @@ pub fn to_lower_ascii(s: str) -> str {
     b.to_str() catch { _ => s.clone() }
 }
 
-/// Appends `?width=256` (or `&width=256`) to Shopify CDN URLs for fast thumbnail fetches.
+/// Appends `?width=400` (or `&width=400`) to Shopify CDN URLs for crisp Retina gallery tiles.
 pub fn shopify_thumb_url(url: str) -> str {
     if !url.starts_with("https://cdn.shopify.com/") {
         return url.clone()
@@ -290,10 +290,19 @@ pub fn shopify_thumb_url(url: str) -> str {
         return url.clone()
     }
     if url.contains("?") {
-        "${url}&width=256"
+        "${url}&width=400"
     } else {
-        "${url}?width=256"
+        "${url}?width=400"
     }
+}
+
+/// Truncates a string to at most `max_chars` ASCII-safe display characters with `...`.
+pub fn truncate_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes || max_bytes < 4u64 {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(max_bytes - 3u64)
+    "${s[0u64..cut]}..."
 }
 
 /// Deterministic FNV-1a 64-bit hex hash for thumbnail disk cache keys.
@@ -834,4 +843,135 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
         order_id
         error_message: ""
     }
+}
+
+/// Bookmarked product tracked locally for price drops and restocks (never stores a catalog DB).
+pub struct WatchItem {
+    pub key: str
+    pub slug: str
+    pub shopify_product_id: str
+    pub shopify_variant_id: str
+    pub name: str
+    pub merchant_name: str
+    pub currency: str
+    pub baseline_price_cents: u64
+    pub last_price_cents: u64
+    pub last_available: bool
+    pub target_price_cents: u64
+    pub buy_url: str
+    pub buy_channel: str
+    pub last_checked_secs: u64
+}
+
+/// Alert emitted on price drop, target price hit, restock, or Shop order shipment change.
+pub struct AlertEvent {
+    pub kind: str
+    pub key: str
+    pub title: str
+    pub body: str
+    pub url: str
+    pub created_secs: u64
+}
+
+/// Compact persisted snapshot of a Shop order's last known fulfillment status.
+pub struct OrderSnapshot {
+    pub id: str
+    pub order_number: str
+    pub merchant_name: str
+    pub status: str
+    pub tracking_url: str
+}
+
+/// Standard RFC 4648 Base64 encoder in pure Blood for multi-modal `like.image` payloads.
+pub fn base64_encode(bytes: [u8]) -> str {
+    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let n = bytes.len()
+    let out_cap = ((n + 2u64) / 3u64) * 4u64
+    let b = std.bytes.Bytes.with_capacity(out_cap)
+    let i: u64 = 0u64
+    while i < n {
+        let b0 = bytes[i].to_u64()
+        let has1 = i + 1u64 < n
+        let has2 = i + 2u64 < n
+        let b1 = if has1 { bytes[i + 1u64].to_u64() } else { 0u64 }
+        let b2 = if has2 { bytes[i + 2u64].to_u64() } else { 0u64 }
+        let triple = (b0 << 16u64) | (b1 << 8u64) | b2
+        b.push_byte(table.byte((triple >> 18u64) & 63u64))
+        b.push_byte(table.byte((triple >> 12u64) & 63u64))
+        if has1 {
+            b.push_byte(table.byte((triple >> 6u64) & 63u64))
+        } else {
+            b.push_byte(61u8)
+        }
+        if has2 {
+            b.push_byte(table.byte(triple & 63u64))
+        } else {
+            b.push_byte(61u8)
+        }
+        i += 3u64
+    }
+    b.to_str() catch { _ => "" }
+}
+
+/// Builds JSON body for `POST /api/v1/search` supporting text, ID similarity, or image similarity.
+pub fn build_search_post_body(
+    query: str,
+    like_id: str,
+    image_mime: str,
+    image_b64: str,
+    country: str,
+    currency: str,
+    max_price_cents: u64,
+    animal_free: bool,
+    sort_str: str,
+    cursor: str,
+    limit: u64,
+) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"country\":")
+    b.push_str(json_quote(if country.is_empty() { "US" } else { country }))
+    if !currency.is_empty() {
+        b.push_str(",\"currency\":")
+        b.push_str(json_quote(currency))
+    }
+    let q = query.trim()
+    if q.len() >= 2u64 {
+        b.push_str(",\"query\":")
+        b.push_str(json_quote(q))
+    }
+    if !image_b64.is_empty() {
+        let mime = if image_mime.is_empty() { "image/jpeg" } else { image_mime }
+        b.push_str(",\"like\":{\"image\":{\"content_type\":")
+        b.push_str(json_quote(mime))
+        b.push_str(",\"data\":")
+        b.push_str(json_quote(image_b64))
+        b.push_str("}}")
+    } else if !like_id.is_empty() {
+        b.push_str(",\"like\":{\"id\":")
+        b.push_str(json_quote(like_id))
+        b.push_str("}")
+    }
+    if max_price_cents > 0u64 {
+        b.push_str(",\"maxPriceCents\":")
+        b.push_u64(max_price_cents)
+    }
+    b.push_str(",\"animalFree\":")
+    b.push_str(if animal_free { "true" } else { "false" })
+    if !sort_str.is_empty() {
+        b.push_str(",\"sort\":")
+        b.push_str(json_quote(sort_str))
+    }
+    if !cursor.is_empty() {
+        b.push_str(",\"cursor\":")
+        b.push_str(json_quote(cursor))
+    }
+    b.push_str(",\"limit\":")
+    b.push_u64(if limit == 0u64 { 16u64 } else { limit })
+    b.push_byte(125u8)
+    b.to_str() catch { _ => "{}" }
+}
+
+/// Parses `POST /api/v1/lookup` response (`{ offers: LiveOffer[] }`) into `Vec<SearchOffer>`.
+pub fn parse_lookup_json(bytes: [u8]) -> Vec<SearchOffer> {
+    parse_search_json(bytes).offers
 }

@@ -10,23 +10,27 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.arch }})
+    name: Build (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
+          - target: x86_64
             runner: ubuntu-24.04
             blood_host: linux-x86_64
-          - arch: aarch64
+          - target: aarch64
             runner: ubuntu-24.04-arm
             blood_host: linux-arm64
+          - target: macos-arm64
+            runner: macos-15
+            blood_host: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Linux UI & TLS dev libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -49,7 +53,14 @@ jobs:
           tmp=$(mktemp -d)
           curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
           curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
-          (cd "${tmp}" && grep "  ${archive}\$" SHA256SUMS.txt | sha256sum -c -)
+          (
+            cd "${tmp}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              grep "  ${archive}\$" SHA256SUMS.txt | sha256sum -c -
+            else
+              grep "  ${archive}\$" SHA256SUMS.txt | shasum -a 256 -c -
+            fi
+          )
           mkdir -p "$HOME/.blood/toolchains/${ver}" "$HOME/.blood/bin"
           tar -xzf "${tmp}/${archive}" -C "$HOME/.blood/toolchains/${ver}"
           ln -sfn "$HOME/.blood/toolchains/${ver}/blood" "$HOME/.blood/bin/blood"
@@ -58,16 +69,17 @@ jobs:
 
       - name: Test & build
         env:
-          BLOOD_CC: clang-19
+          BLOOD_CC: ${{ runner.os == 'Linux' && 'clang-19' || 'clang' }}
         run: |
           ./bin/test
           ./bin/build
           ./bin/run --version
 
-      - name: Package release tarball
+      - name: Package Linux release tarball
+        if: runner.os == 'Linux'
         run: |
           ver="${GITHUB_REF_NAME#v}"
-          stage="omashop-${ver}-${{ matrix.arch }}"
+          stage="omashop-${ver}-${{ matrix.target }}"
           mkdir -p "dist/${stage}"
           install -m755 build/omashop "dist/${stage}/omashop"
           install -m755 vendor/ui/vendor/lib/libwgpu_native.so "dist/${stage}/libwgpu_native.so"
@@ -77,9 +89,44 @@ jobs:
           tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
           ls -lh "dist/${stage}.tar.gz"
 
+      - name: Package macOS release tarball (CLI + Omashop.app)
+        if: runner.os == 'macOS'
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          stage="omashop-${ver}-${{ matrix.target }}"
+          app="dist/${stage}/Omashop.app"
+          mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
+          install -m755 build/omashop "${app}/Contents/MacOS/omashop"
+          install -m755 build/omashop "dist/${stage}/omashop"
+          install -m644 share/omashop.svg "${app}/Contents/Resources/omashop.svg"
+          install -m644 LICENSE "dist/${stage}/LICENSE"
+          cat > "${app}/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleExecutable</key><string>omashop</string>
+            <key>CFBundleIdentifier</key><string>com.ferdousbhai.omashop</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>Omashop</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${ver}</string>
+            <key>CFBundleVersion</key><string>${ver}</string>
+            <key>LSMinimumSystemVersion</key><string>15.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          sed -i '' 's/^          //' "${app}/Contents/Info.plist"
+          codesign --force --deep --sign - "${app}"
+          codesign --force --sign - "dist/${stage}/omashop"
+          tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
+          ls -lh "dist/${stage}.tar.gz"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: omashop-${{ matrix.arch }}
+          name: omashop-${{ matrix.target }}
           path: dist/omashop-*.tar.gz
 
   publish:
@@ -102,12 +149,18 @@ jobs:
           (cd artifacts && sha256sum omashop-*.tar.gz install.sh > SHA256SUMS)
           cat artifacts/SHA256SUMS
           cat > artifacts/RELEASE_NOTES.md <<'NOTES'
-          Native Omarchy Shop app written in pure Blood + Vulkan, showcasing curated animal-free picks from upgraded.living, live Shopify Global Catalog search, and native Shop checkout/orders via the official shop CLI.
+          Native shopping app and CLI written in pure Blood + Vulkan (Linux / Omarchy) and Metal (macOS arm64), showcasing 100 vetted animal-free picks from upgraded.living, visual clipboard/screenshot search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via the official shop CLI.
 
           Install on Omarchy / Arch Linux:
 
           ```sh
           curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash
+          ```
+
+          Install on macOS (Apple Silicon, macOS 15+):
+
+          ```sh
+          curl -fsSL https://ferdousbhai.com/omashop/install.sh | bash
           ```
           NOTES
           sed -i 's/^          //' artifacts/RELEASE_NOTES.md

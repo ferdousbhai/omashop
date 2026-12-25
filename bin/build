@@ -2,7 +2,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.blood/bin:$PATH"
-"$ROOT/bin/setup-wgpu"
+if [ "$(uname -s)" = "Linux" ]; then
+  "$ROOT/bin/setup-wgpu"
+fi
 cd "$ROOT"
 mkdir -p build
 if [ ! -d .blood/pkgs ]; then

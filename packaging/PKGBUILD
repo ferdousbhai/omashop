@@ -1,6 +1,6 @@
 # Maintainer: Ferdous <ferdous@upgraded.living>
 pkgname=omashop
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Native Omarchy Shop app written in Blood + Vulkan, powered by upgraded.living and Shopify Catalog'
 arch=('x86_64' 'aarch64')

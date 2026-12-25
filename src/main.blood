@@ -10,6 +10,7 @@ priv fn parse_tab_arg(s: str) -> omashop.state.Tab {
 priv fn parse_overlay_arg(s: str) -> omashop.state.Overlay {
     if s == "account" { .Account }
     else if s == "bag" { .Bag }
+    else if s == "watchlist" { .Watchlist }
     else if s == "help" { .Help }
     else { .None }
 }
@@ -20,7 +21,8 @@ pub fn main() -> u8 {
         if !args.is_empty() {
             let first = args[0u64]
             if first == "picks" || first == "stacks" || first == "search" ||
-               first == "orders" || first == "account" || first == "skill" ||
+               first == "orders" || first == "account" || first == "watch" ||
+               first == "alerts" || first == "skill" ||
                first == "--help" || first == "-h" || first == "help" ||
                first == "--version" || first == "-V" || first == "version" {
                 return omashop.cli.run_subcommand(args)
@@ -29,6 +31,7 @@ pub fn main() -> u8 {
 
         let slug = ""
         let query = ""
+        let visual_image = ""
         let tab = omashop.state.Tab.Curated
         let overlay = omashop.state.Overlay.None
         let headless = false
@@ -64,9 +67,14 @@ pub fn main() -> u8 {
                 i += 2u64
                 continue
             }
+            if a == "--visual-image" && i + 1u64 < args.len() {
+                visual_image = args[i + 1u64].clone()
+                i += 2u64
+                continue
+            }
             i += 1u64
         }
 
-        omashop.runner.run_gui(slug, tab, overlay, query, headless)
+        omashop.runner.run_gui(slug, tab, overlay, query, visual_image, headless)
     }
 }

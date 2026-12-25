@@ -43,6 +43,27 @@ pub fn Palette.default_dark() -> Palette {
     }
 }
 
+pub fn Palette.default_light() -> Palette {
+    Palette {
+        light: true
+        bg: ui.Color.from_rgb(0xf4f5f8u32, 1.0)
+        surface: ui.Color.from_rgb(0xffffffu32, 1.0)
+        surface_alt: ui.Color.from_rgb(0xebedf3u32, 1.0)
+        border: ui.Color.from_rgb(0xd4d8e4u32, 1.0)
+        fg: ui.Color.from_rgb(0x3a3f54u32, 1.0)
+        fg_bright: ui.Color.from_rgb(0x141622u32, 1.0)
+        muted: ui.Color.from_rgb(0x6b7288u32, 1.0)
+        accent: ui.Color.from_rgb(0x2d62e8u32, 1.0)
+        accent_fg: ui.Color.from_rgb(0xffffffu32, 1.0)
+        selection: ui.Color.from_rgb(0xe1e8fbu32, 1.0)
+        green: ui.Color.from_rgb(0x1f8a4cu32, 1.0)
+        yellow: ui.Color.from_rgb(0xb4690eu32, 1.0)
+        red: ui.Color.from_rgb(0xd1242fu32, 1.0)
+        cyan: ui.Color.from_rgb(0x0f7b8au32, 1.0)
+        radius: 10.0
+    }
+}
+
 pub fn Palette.kit_theme(p: Palette) -> ui.tokens.Theme {
     if p.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
 }
@@ -223,28 +244,48 @@ pub fn parse_colors_toml(text: str, radius: f32) -> Palette {
     p
 }
 
-/// Reads the live Omarchy palette and Hyprland corner rounding from the host environment.
+/// Reads the live Omarchy palette and Hyprland corner rounding (or native macOS Light/Dark appearance).
 pub fn load_live() -> Palette needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let radius = read_hyprland_rounding()
     let home = std.sys.Env.var("HOME") ?? ""
-    if home.is_empty() {
-        let p = Palette.default_dark()
-        p.radius = radius
-        return p
-    }
     let override_path = std.sys.Env.var("OMASHOP_COLORS_TOML") ?? ""
     let path = if !override_path.is_empty() {
         override_path
-    } else {
+    } else if !home.is_empty() {
         "${home}/.local/state/omarchy/current/theme/colors.toml"
+    } else {
+        ""
     }
-    let text = std.sys.Fs.read_text(path) catch { _ => "" }
-    if text.is_empty() {
-        let p = Palette.default_dark()
-        p.radius = radius
+    let text = if !path.is_empty() { std.sys.Fs.read_text(path) catch { _ => "" } } else { "" }
+    if !text.is_empty() {
+        return parse_colors_toml(text, radius)
+    }
+    // macOS fallback: match native macOS Dark/Light appearance with smooth squircle radius
+    if std.sys.Fs.exists("/System/Library/CoreServices") catch { _ => false } {
+        let p = if is_macos_dark_mode() { Palette.default_dark() } else { Palette.default_light() }
+        p.radius = 10.0
         return p
     }
-    parse_colors_toml(text, radius)
+    let p = Palette.default_dark()
+    p.radius = radius
+    p
+}
+
+priv fn is_macos_dark_mode() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "defaults"
+        args: ["read", "-g", "AppleInterfaceStyle"]
+        cwd: ""
+        env: .None
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Null
+        timeout_ns: 600_000_000u64
+        raw_win_args: .None
+    }
+    let out = std.sys.run_bytes(cmd, 256u64) catch { _ => return true }
+    if out.timed_out { return true }
+    let txt = std.text.from_utf8_slice(out.stdout) catch { _ => "" }
+    omashop.model.contains_ci(txt, "dark")
 }
 
 priv fn read_hyprland_rounding() -> f32 needs { std.sys.Process } {

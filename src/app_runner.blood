@@ -60,7 +60,7 @@ priv fn build_search_url(base: str, query: str, like_id: str, country: str, curr
 priv fn decode_thumb(bytes: [u8]) -> Option<PendingImage> {
     let img = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
     if img.w == 0u32 || img.h == 0u32 { return .None }
-    let target: u32 = 192u32
+    let target: u32 = 320u32
     let resized = if img.w > target || img.h > target {
         let out_w = if img.w >= img.h { target } else { ((img.w.to_u64() * target.to_u64()) / img.h.to_u64()).to_u32() }
         let out_h = if img.h >= img.w { target } else { ((img.h.to_u64() * target.to_u64()) / img.w.to_u64()).to_u32() }
@@ -71,6 +71,20 @@ priv fn decode_thumb(bytes: [u8]) -> Option<PendingImage> {
         img
     }
     .Some(PendingImage { url: "", w: resized.w, h: resized.h, pixels: resized.pixels })
+}
+
+priv fn build_lookup_body(ids: Vec<str>, country: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"country\":")
+    b.push_str(omashop.model.json_quote(if country.is_empty() { "US" } else { country }))
+    b.push_str(",\"ids\":[")
+    let lim = if ids.len() > 10u64 { 10u64 } else { ids.len() }
+    for i in 0..lim {
+        if i > 0u64 { b.push_byte(44u8) }
+        b.push_str(omashop.model.json_quote(ids[i]))
+    }
+    b.push_str("]}")
+    b.to_str() catch { _ => "{\"ids\":[]}" }
 }
 
 priv fn dispatch_effects(
@@ -108,6 +122,56 @@ priv fn dispatch_effects(
                 let url = build_search_url(s.api_base, query, like_id, country, currency, max_price_cents, animal_free, sort, cursor)
                 jobs.insert(next_job_id, JobMeta { job_id: next_job_id, tag: query.clone(), extra: country.clone(), append })
                 let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_SEARCH, url, 15000u64)
+            }
+            .FetchVisualSearch { query, image_mime, image_b64, country, currency, max_price_cents, animal_free, sort, cursor, append } => {
+                next_job_id += 1u64
+                let body = omashop.model.build_search_post_body(
+                    query,
+                    "",
+                    image_mime,
+                    image_b64,
+                    country,
+                    currency,
+                    max_price_cents,
+                    animal_free,
+                    omashop.state.search_sort_str(sort),
+                    cursor,
+                    16u64,
+                )
+                jobs.insert(next_job_id, JobMeta { job_id: next_job_id, tag: query.clone(), extra: country.clone(), append })
+                let _ = omashop.net.bg_post_json(next_job_id, omashop.net.JOB_SEARCH, "${s.api_base}/api/v1/search", body, 22000u64)
+            }
+            .CaptureClipboardImage => {
+                next_job_id += 1u64
+                let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_CLIPBOARD_IMAGE, omashop.alerts.argv_clipboard_image(), 8000u64)
+            }
+            .CaptureScreenSnip => {
+                next_job_id += 1u64
+                let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SNIP_IMAGE, omashop.alerts.argv_snip_screen(), 30000u64)
+            }
+            .CheckWatchlist { ids, country } => {
+                next_job_id += 1u64
+                let body = build_lookup_body(ids, country)
+                let _ = omashop.net.bg_post_json(next_job_id, omashop.net.JOB_WATCH_LOOKUP, "${s.api_base}/api/v1/lookup", body, 15000u64)
+            }
+            .SaveWatchlist => {
+                omashop.alerts.save_watchlist(s.watchlist)
+                omashop.alerts.save_alerts(s.alerts)
+            }
+            .SendNotification { title, body } => {
+                next_job_id += 1u64
+                let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_NOTIFY, omashop.alerts.argv_notify(title, body), 3000u64)
+            }
+            .SetAlertsTimer { enable } => {
+                match omashop.alerts.set_alerts_timer_enabled(enable) {
+                    .Ok(msg) => {
+                        s.alerts_timer_enabled = enable
+                        s.status_line = msg
+                    }
+                    .Err(err) => {
+                        s.error_banner = err
+                    }
+                }
             }
             .FetchCompare { query, country } => {
                 next_job_id += 1u64
@@ -177,6 +241,7 @@ priv fn drain_worker_results(
     mut jobs: Map<u64, JobMeta>,
     mut ready_imgs: Vec<PendingImage>,
     mut quit_flag: bool,
+    allow_notify: bool,
 ) -> bool needs { omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let any = false
     while omashop.net.bg_drain_one() is .Some(res) {
@@ -184,12 +249,30 @@ priv fn drain_worker_results(
         let meta = jobs.remove(res.job_id)
         if res.kind == omashop.net.JOB_PICKS {
             if res.status == 200i64 && !res.body.is_empty() {
-                omashop.cache.save_json("picks", res.body, omashop.net.now_unix_secs())
+                let now_s = omashop.net.now_unix_secs()
+                omashop.cache.save_json("picks", res.body, now_s)
                 let picks = omashop.model.parse_picks_json(res.body)
                 let fx = s.apply_picks(move picks, "live")
+                if !s.watchlist.is_empty() {
+                    let empty_offers: Vec<omashop.model.SearchOffer> = []
+                    let new_ev = omashop.alerts.diff_watchlist(mut s.watchlist, s.picks, empty_offers, now_s)
+                    omashop.alerts.save_watchlist(s.watchlist)
+                    if !new_ev.is_empty() {
+                        s.alerts = omashop.alerts.merge_alerts(new_ev, s.alerts)
+                        s.unread_alerts += new_ev.len()
+                        omashop.alerts.save_alerts(s.alerts)
+                        if allow_notify {
+                            for ev in new_ev {
+                                fx.push(omashop.state.AppEffect.SendNotification { title: ev.title.clone(), body: ev.body.clone() })
+                            }
+                        }
+                    }
+                }
+                s.checking_watchlist = false
                 dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
             } else {
                 s.loading_picks = false
+                s.checking_watchlist = false
                 if s.picks.is_empty() {
                     s.error_banner = "Could not load catalog from ${s.api_base} (status ${res.status})"
                 }
@@ -268,7 +351,101 @@ priv fn drain_worker_results(
         } else if res.kind == omashop.net.JOB_SHOP_ORDERS {
             s.loading_orders = false
             s.orders = omashop.model.parse_shop_orders_json(res.body)
+            let now_s = omashop.net.now_unix_secs()
+            let new_ev = omashop.alerts.diff_orders(mut s.order_snapshots, s.orders, now_s)
+            omashop.alerts.save_order_snapshots(s.order_snapshots)
+            if !new_ev.is_empty() {
+                s.alerts = omashop.alerts.merge_alerts(new_ev, s.alerts)
+                s.unread_alerts += new_ev.len()
+                omashop.alerts.save_alerts(s.alerts)
+                if allow_notify {
+                    let fx: Vec<omashop.state.AppEffect> = []
+                    for ev in new_ev {
+                        fx.push(omashop.state.AppEffect.SendNotification { title: ev.title.clone(), body: ev.body.clone() })
+                    }
+                    dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                }
+            }
             s.status_line = "${s.orders.len()} Shop order(s)"
+        } else if res.kind == omashop.net.JOB_WATCH_LOOKUP {
+            s.checking_watchlist = false
+            let now_s = omashop.net.now_unix_secs()
+            let offers = if res.status == 200i64 && !res.body.is_empty() {
+                omashop.model.parse_lookup_json(res.body)
+            } else {
+                []
+            }
+            let new_ev = omashop.alerts.diff_watchlist(mut s.watchlist, s.picks, offers, now_s)
+            omashop.alerts.save_watchlist(s.watchlist)
+            if !new_ev.is_empty() {
+                s.alerts = omashop.alerts.merge_alerts(new_ev, s.alerts)
+                s.unread_alerts += new_ev.len()
+                omashop.alerts.save_alerts(s.alerts)
+                if allow_notify {
+                    let fx: Vec<omashop.state.AppEffect> = []
+                    for ev in new_ev {
+                        fx.push(omashop.state.AppEffect.SendNotification { title: ev.title.clone(), body: ev.body.clone() })
+                    }
+                    dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                }
+                s.status_line = "Watchlist checked: ${new_ev.len()} new alert(s)!"
+            } else {
+                s.status_line = "Checked ${s.watchlist.len()} watched item(s) (no price/stock changes)"
+            }
+        } else if res.kind == omashop.net.JOB_CLIPBOARD_IMAGE || res.kind == omashop.net.JOB_SNIP_IMAGE {
+            s.capturing_image = false
+            if res.status != 0i64 || res.body.is_empty() {
+                s.error_banner = if res.kind == omashop.net.JOB_SNIP_IMAGE {
+                    "Screen snip cancelled (or grim/slurp unavailable)"
+                } else {
+                    "No image found on Wayland clipboard (copy an image first or click Snip)"
+                }
+                s.status_line = "Visual search cancelled"
+            } else {
+                match omashop.alerts.prepare_visual_query_image(res.body) {
+                    .Ok(prep) => {
+                        let kb = if prep.jpeg_bytes_len >= 1024u64 { prep.jpeg_bytes_len / 1024u64 } else { 1u64 }
+                        let src_lbl = if res.kind == omashop.net.JOB_SNIP_IMAGE {
+                            "Screen snip (${kb} KB JPEG)"
+                        } else {
+                            "Clipboard image (${kb} KB JPEG)"
+                        }
+                        ready_imgs.push(PendingImage {
+                            url: "__visual_query__"
+                            w: prep.preview_w
+                            h: prep.preview_h
+                            pixels: prep.preview_rgba
+                        })
+                        s.error_banner = ""
+                        s.search_like_id = ""
+                        s.search_like_label = ""
+                        s.search_image_mime = prep.content_type
+                        s.search_image_b64 = prep.base64_data
+                        s.search_image_label = src_lbl
+                        s.search_image_preview_key = "__visual_query__"
+                        s.loading_search = true
+                        s.status_line = "Searching Shopify Global Catalog visually..."
+                        let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchVisualSearch {
+                            query: s.search_query.trim()
+                            image_mime: s.search_image_mime.clone()
+                            image_b64: s.search_image_b64.clone()
+                            country: s.country.clone()
+                            currency: s.currency.clone()
+                            max_price_cents: s.search_max_price_cents
+                            animal_free: s.search_animal_free
+                            sort: s.search_sort
+                            cursor: ""
+                            append: false
+                        }]
+                        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                    }
+                    .Err(err) => {
+                        s.error_banner = "Visual search image error: ${err}"
+                    }
+                }
+            }
+        } else if res.kind == omashop.net.JOB_NOTIFY {
+            // Best-effort desktop notification finished.
         } else if res.kind == omashop.net.JOB_SHOP_PRODUCT {
             s.loading_variants = false
             s.variants = omashop.model.parse_shop_product_variants_json(res.body)
@@ -292,7 +469,14 @@ priv fn drain_worker_results(
     any
 }
 
-pub fn run_gui(initial_slug: str, initial_tab: omashop.state.Tab, initial_overlay: omashop.state.Overlay, initial_query: str, sync_bootstrap: bool) -> u8 needs {
+pub fn run_gui(
+    initial_slug: str,
+    initial_tab: omashop.state.Tab,
+    initial_overlay: omashop.state.Overlay,
+    initial_query: str,
+    initial_visual_image: str,
+    sync_bootstrap: bool,
+) -> u8 needs {
     ui.WindowHost, omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
     let api_base = std.sys.Env.var("OMASHOP_API_BASE") ?? omashop.state.DEFAULT_API_BASE
@@ -300,6 +484,10 @@ pub fn run_gui(initial_slug: str, initial_tab: omashop.state.Tab, initial_overla
     let s = omashop.state.AppState.new(api_base, palette)
     s.tab = initial_tab
     s.overlay = initial_overlay
+    s.watchlist = omashop.alerts.load_watchlist()
+    s.order_snapshots = omashop.alerts.load_order_snapshots()
+    s.alerts = omashop.alerts.load_alerts()
+    s.alerts_timer_enabled = omashop.alerts.is_alerts_timer_enabled()
 
     let bg_fd = omashop.net.bg_init()
     defer omashop.net.bg_shutdown()
@@ -343,7 +531,40 @@ pub fn run_gui(initial_slug: str, initial_tab: omashop.state.Tab, initial_overla
         }
     }
 
-    if sync_bootstrap && !initial_query.is_empty() {
+    if sync_bootstrap && !initial_visual_image.is_empty() {
+        s.tab = .Search
+        let raw_img = std.sys.Fs.read(initial_visual_image) catch { _ => [] }
+        if omashop.alerts.prepare_visual_query_image(raw_img) is .Ok(prep) {
+            let kb = if prep.jpeg_bytes_len >= 1024u64 { prep.jpeg_bytes_len / 1024u64 } else { 1u64 }
+            ready_imgs.push(PendingImage {
+                url: "__visual_query__"
+                w: prep.preview_w
+                h: prep.preview_h
+                pixels: prep.preview_rgba
+            })
+            s.search_image_mime = prep.content_type
+            s.search_image_b64 = prep.base64_data
+            s.search_image_label = "Visual search (${kb} KB JPEG)"
+            s.search_image_preview_key = "__visual_query__"
+            let body = omashop.model.build_search_post_body(
+                initial_query,
+                "",
+                s.search_image_mime,
+                s.search_image_b64,
+                s.country,
+                s.currency,
+                0u64,
+                true,
+                "relevance",
+                "",
+                12u64,
+            )
+            let resp = omashop.net.post_json_sync("${s.api_base}/api/v1/search", body, 15000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
+            if resp.status == 200i64 && !resp.body.is_empty() {
+                let _ = s.apply_search(omashop.model.parse_search_json(resp.body), false)
+            }
+        }
+    } else if sync_bootstrap && !initial_query.is_empty() {
         s.search_query = initial_query.clone()
         let url = build_search_url(s.api_base, initial_query, "", s.country, s.currency, 0u64, true, .Relevance, "")
         let resp = omashop.net.get_sync(url, 12000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
@@ -361,19 +582,19 @@ pub fn run_gui(initial_slug: str, initial_tab: omashop.state.Tab, initial_overla
         dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
     }
 
-    // Hydrate top visible thumbnails synchronously in headless screenshot mode
+    // Hydrate top visible gallery thumbnails synchronously in headless screenshot mode
     if sync_bootstrap {
         let thumb_urls: Vec<str> = []
         let sel_u = s.selected_image_url()
         if !sel_u.is_empty() { thumb_urls.push(sel_u) }
         if s.tab == .Curated {
-            let lim = if s.filtered_indices.len() > 3u64 { 3u64 } else { s.filtered_indices.len() }
+            let lim = if s.filtered_indices.len() > 16u64 { 16u64 } else { s.filtered_indices.len() }
             for k in 0..lim {
                 let u = s.picks[s.filtered_indices[k]].image_url.clone()
                 if !u.is_empty() && !thumb_urls.contains(u) { thumb_urls.push(u) }
             }
         } else if s.tab == .Search {
-            let lim = if s.search_offers.len() > 3u64 { 3u64 } else { s.search_offers.len() }
+            let lim = if s.search_offers.len() > 12u64 { 12u64 } else { s.search_offers.len() }
             for k in 0..lim {
                 let u = s.search_offers[k].image_url.clone()
                 if !u.is_empty() && !thumb_urls.contains(u) { thumb_urls.push(u) }
@@ -417,7 +638,7 @@ pub fn run_gui(initial_slug: str, initial_tab: omashop.state.Tab, initial_overla
     while !r.should_exit() && !quit_flag {
         clean = false
         r.sh.clear()
-        let spec = ui.app.WindowSpec.standard(1160.0, 740.0)
+        let spec = ui.app.WindowSpec.standard(1280.0, 800.0)
         r.sh.window_with(ui.app.MAIN, "Omashop", spec)
         if bg_fd >= 0i32 {
             r.sh.fd(bg_fd, .WorkerReady)
@@ -463,7 +684,7 @@ pub fn run_gui(initial_slug: str, initial_tab: omashop.state.Tab, initial_overla
                 .On { slot, msg } => {
                     let sink = r.begin_on_any(slot)
                     if msg is .WorkerReady {
-                        let _ = drain_worker_results(mut s, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                        let _ = drain_worker_results(mut s, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag, !sync_bootstrap)
                     } else if !sync_bootstrap {
                         let fx = omashop.state.reduce(mut s, move msg)
                         dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)

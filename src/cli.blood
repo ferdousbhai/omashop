@@ -1,30 +1,32 @@
 namespace omashop.cli
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.2.0"
 
 pub const BUNDLED_SKILL: str = """
 ---
 name: omashop
-description: Native Omarchy shopping app and CLI showcasing curated 100% animal-free picks from upgraded.living plus live Shopify Global Catalog search and native Shop checkout/orders via the shop CLI.
+description: Native Omarchy shopping app and CLI showcasing curated 100% animal-free picks from upgraded.living plus live Shopify Global Catalog search (text and visual image similarity), local price/restock watchlist & Shop delivery alerts, and native Shop checkout/orders via the shop CLI.
 ---
 
 # Omashop
 
-Use `omashop` for curated animal-free picks, stacks, global Shopify catalog search, and launching the Omashop desktop window.
+Use `omashop` for curated animal-free picks, stacks, global Shopify catalog search (including visual image search from clipboard or image files), local watchlist/delivery alerts, and launching the Omashop desktop window.
 
 ## Commands
 
 - `omashop` or `omashop open [slug]` — launch the native Vulkan/Wayland Omashop window (optionally focused on a curated pick).
 - `omashop picks [--category <cat>] [--grade A|B|C] [--q <query>] [--json]` — list curated animal-free picks with live prices.
 - `omashop stacks [--json]` — list curated multi-item protocols with savings totals.
-- `omashop search <query> [--max-price <cents>] [--country US] [--all] [--json]` — live search across Shopify Global Catalog via upgraded.living (animal-free filter enabled by default; pass `--all` to disable).
+- `omashop search [query] [--image <path|clipboard>] [--max-price <cents>] [--country US] [--all] [--json]` — live search across Shopify Global Catalog via upgraded.living (animal-free filter enabled by default; pass `--all` to disable; pass `--image` for multi-modal visual similarity).
+- `omashop watch [list|add <slug|shopify_product_id> [--target <cents>]|rm <key>] [--json]` — manage local watchlist items for price drops and restocks.
+- `omashop alerts [check [--notify] [--json]|enable|disable|status]` — check watched products and active Shop orders for price drops, restocks, and delivery transitions, or toggle the optional 15-minute systemd user timer.
 - `omashop orders [--activity active|past|all] [--json]` — list Shop-tracked orders via the official `shop` CLI.
 - `omashop account [--json]` — inspect Shop account sign-in status and saved addresses.
 - `omashop skill install` — install this skill into `~/.agents/skills/omashop/SKILL.md`.
 
 ## Safety & Attribution
 
-- Curated picks and global searches route through `upgraded.living/api/v1/*` so Shopify Global Catalog attribution and partner commissions remain intact.
+- Curated picks, global searches, and watchlist lookups route through `upgraded.living/api/v1/*` so Shopify Global Catalog attribution and partner commissions remain intact.
 - Never complete a purchase without explicit user confirmation of merchant, items, quantities, total, and payment instrument.
 """
 
@@ -56,14 +58,16 @@ Usage:
   omashop [open [slug]]                   Launch native desktop window
   omashop picks [--category C] [--grade G] [--q Q] [--json]
   omashop stacks [--json]
-  omashop search <query> [--max-price CENTS] [--country US] [--all] [--json]
+  omashop search [query] [--image PATH|clipboard] [--max-price CENTS] [--country US] [--all] [--json]
+  omashop watch [list | add <slug|gid> [--target CENTS] | rm <key>] [--json]
+  omashop alerts [check [--notify] [--json] | enable | disable | status]
   omashop orders [--activity active|past|all] [--json]
   omashop account [--json]
   omashop skill install                   Install agent skill to ~/.agents/skills/omashop/
   omashop --version | --help
 
 Headless visual QA:
-  omashop --headless-render <out.png> [--frames 2] [--tab curated|stacks|search|orders] [--overlay help|bag|account]
+  omashop --headless-render <out.png> [--frames 2] [--tab curated|stacks|search|orders] [--overlay help|bag|account|watchlist] [--visual-image PATH]
 """)
 }
 
@@ -147,7 +151,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
         let i: u64 = 1u64
         while i < args.len() {
             let a = args[i]
-            if a == "--max-price" || a == "--country" || a == "--currency" {
+            if a == "--max-price" || a == "--country" || a == "--currency" || a == "--image" {
                 i += 2u64
                 continue
             }
@@ -159,20 +163,60 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             q.push(a)
             i += 1u64
         }
-        if q.len() < 2u64 {
-            std.sys.Stdio.eprintln("omashop search: provide a query (at least 2 chars)")
+        let image_arg = flag_value(args, "--image") ?? ""
+        if q.len() < 2u64 && image_arg.is_empty() {
+            std.sys.Stdio.eprintln("omashop search: provide a query (at least 2 chars) or --image <path|clipboard>")
             return 1u8
         }
         let country = flag_value(args, "--country") ?? "US"
+        let currency = flag_value(args, "--currency") ?? omashop.state.country_default_currency(country)
         let max_p = flag_value(args, "--max-price") ?? ""
+        let max_p_cents = if !max_p.is_empty() { std.num.parse_u64(max_p) catch { _ => 0u64 } } else { 0u64 }
         let animal_free = !has_flag(args, "--all")
-        let url = "${api_base}/api/v1/search?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=12"
-        if animal_free { url.push("&animalFree=1") }
-        if !max_p.is_empty() { url.push("&maxPrice=${omashop.model.url_encode(max_p)}") }
-        let resp = omashop.net.get_sync(url, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
-        if resp.status == 404i64 {
-            let fb = "${api_base}/api/v1/compare?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=10"
-            resp = omashop.net.get_sync(fb, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+
+        let resp = if !image_arg.is_empty() {
+            let raw_img: Vec<u8> = if image_arg == "clipboard" {
+                match omashop.shop.run_ok(omashop.alerts.argv_clipboard_image(), 8000u64) {
+                    .Ok(b) => b
+                    .Err(_) => {
+                        std.sys.Stdio.eprintln("omashop search: no image found on Wayland clipboard")
+                        return 1u8
+                    }
+                }
+            } else {
+                std.sys.Fs.read(image_arg) catch { e => { std.sys.Stdio.eprintln("omashop search: cannot read ${image_arg} (${e})"); return 1u8 } }
+            }
+            let prep = match omashop.alerts.prepare_visual_query_image(raw_img) {
+                .Ok(p) => p
+                .Err(err) => {
+                    std.sys.Stdio.eprintln("omashop search: ${err}")
+                    return 1u8
+                }
+            }
+            let body = omashop.model.build_search_post_body(
+                q,
+                "",
+                prep.content_type,
+                prep.base64_data,
+                country,
+                currency,
+                max_p_cents,
+                animal_free,
+                "relevance",
+                "",
+                12u64,
+            )
+            omashop.net.post_json_sync("${api_base}/api/v1/search", body, 22000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+        } else {
+            let url = "${api_base}/api/v1/search?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=12"
+            if animal_free { url.push("&animalFree=1") }
+            if !max_p.is_empty() { url.push("&maxPrice=${omashop.model.url_encode(max_p)}") }
+            let r = omashop.net.get_sync(url, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+            if r.status == 404i64 {
+                let fb = "${api_base}/api/v1/compare?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=10"
+                r = omashop.net.get_sync(fb, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+            }
+            r
         }
         if resp.status != 200i64 {
             std.sys.Stdio.eprintln("omashop search: HTTP ${resp.status}")
@@ -189,6 +233,241 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out("${pr}  ${off.title}  (${off.merchant_name})\n  ${off.product_url}\n")
         }
         return 0u8
+    }
+    if cmd == "watch" {
+        let sub = if args.len() >= 2u64 && !args[1u64].starts_with("-") { args[1u64] } else { "list" }
+        let items = omashop.alerts.load_watchlist()
+        if sub == "list" {
+            if json_mode {
+                print_out(omashop.alerts.serialize_watchlist_json(items))
+                return 0u8
+            }
+            if items.is_empty() {
+                print_out("Watchlist is empty. Add a pick with `omashop watch add <slug>` or press Ctrl+D in Omashop.\n")
+                return 0u8
+            }
+            for w in items {
+                let stock = if w.last_available { "IN STOCK" } else { "OUT OF STOCK" }
+                let tgt = if w.target_price_cents > 0u64 { "  target<=${omashop.model.format_money(w.target_price_cents, w.currency)}" } else { "" }
+                print_out("${w.key}  ${omashop.model.format_money(w.last_price_cents, w.currency)}  [${stock}]${tgt}  ${w.name} (${w.merchant_name})\n")
+            }
+            return 0u8
+        }
+        if sub == "rm" || sub == "remove" {
+            if args.len() < 3u64 {
+                std.sys.Stdio.eprintln("omashop watch rm: provide item key or slug")
+                return 1u8
+            }
+            let target_k = args[2u64]
+            let kept: Vec<omashop.model.WatchItem> = []
+            let removed = false
+            for w in items {
+                if w.key == target_k || w.slug == target_k || w.shopify_product_id == target_k {
+                    removed = true
+                } else {
+                    kept.push(w.clone())
+                }
+            }
+            omashop.alerts.save_watchlist(kept)
+            if removed {
+                print_out("Removed ${target_k} from watchlist (${kept.len()} remaining)\n")
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("omashop watch rm: '${target_k}' not found in watchlist")
+            return 1u8
+        }
+        if sub == "add" {
+            if args.len() < 3u64 {
+                std.sys.Stdio.eprintln("omashop watch add: provide a curated slug or gid://shopify/... product ID")
+                return 1u8
+            }
+            let ident = args[2u64]
+            let target_raw = flag_value(args, "--target") ?? ""
+            let target_cents = if !target_raw.is_empty() { std.num.parse_u64(target_raw) catch { _ => 0u64 } } else { 0u64 }
+            let country = flag_value(args, "--country") ?? "US"
+            let now_s = omashop.net.now_unix_secs()
+
+            let new_item_opt: Option<omashop.model.WatchItem> = .None
+            if ident.starts_with("gid://shopify/") {
+                let body = "{\"country\":${omashop.model.json_quote(country)},\"ids\":[${omashop.model.json_quote(ident)}]}"
+                let resp = omashop.net.post_json_sync("${api_base}/api/v1/lookup", body, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop watch add: ${e.message}"); return 1u8 } }
+                let offers = omashop.model.parse_lookup_json(resp.body)
+                if !offers.is_empty() {
+                    let off = offers[0u64]
+                    new_item_opt = .Some(omashop.model.WatchItem {
+                        key: ident.clone()
+                        slug: ""
+                        shopify_product_id: off.shopify_product_id.clone()
+                        shopify_variant_id: off.shopify_variant_id.clone()
+                        name: if off.title != "Untitled" { off.title.clone() } else { ident.clone() }
+                        merchant_name: off.merchant_name.clone()
+                        currency: off.currency.clone()
+                        baseline_price_cents: off.price_cents
+                        last_price_cents: off.price_cents
+                        last_available: off.available
+                        target_price_cents: target_cents
+                        buy_url: if !off.checkout_url.is_empty() { off.checkout_url.clone() } else { off.product_url.clone() }
+                        buy_channel: "shopify-ucp"
+                        last_checked_secs: now_s
+                    })
+                }
+            } else {
+                let resp = omashop.net.get_sync("${api_base}/api/v1/picks/${omashop.model.url_encode(ident)}?country=${omashop.model.url_encode(country)}&via=omashop-cli", 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop watch add: ${e.message}"); return 1u8 } }
+                if resp.status == 200i64 && !resp.body.is_empty() {
+                    // Wrap single pick object into {"picks":[...]} so we reuse parse_picks_json cleanly
+                    let root = std.json.Cursor.new(resp.body)
+                    if (root.opt_field("pick") catch { _ => .None }) is .Some(pc) {
+                        let raw_p = pc.raw() catch { _ => [] }
+                        let wrapped = std.bytes.Bytes.new()
+                        wrapped.push_str("{\"picks\":[")
+                        wrapped.push_bytes(raw_p)
+                        wrapped.push_str("]}")
+                        let picks = omashop.model.parse_picks_json(std.bytes.Bytes.into_vec(move wrapped))
+                        if !picks.is_empty() {
+                            let p = picks[0u64]
+                            new_item_opt = .Some(omashop.model.WatchItem {
+                                key: p.slug.clone()
+                                slug: p.slug.clone()
+                                shopify_product_id: p.shopify_product_id.clone()
+                                shopify_variant_id: p.shopify_variant_id.clone()
+                                name: p.name.clone()
+                                merchant_name: p.merchant_name.clone()
+                                currency: p.currency.clone()
+                                baseline_price_cents: p.price_cents
+                                last_price_cents: p.price_cents
+                                last_available: p.available
+                                target_price_cents: target_cents
+                                buy_url: if !p.checkout_url.is_empty() { p.checkout_url.clone() } else { p.buy_url.clone() }
+                                buy_channel: p.buy_channel.clone()
+                                last_checked_secs: now_s
+                            })
+                        }
+                    }
+                }
+            }
+            let .Some(new_item) = new_item_opt else {
+                std.sys.Stdio.eprintln("omashop watch add: could not resolve '${ident}'")
+                return 1u8
+            }
+            let updated: Vec<omashop.model.WatchItem> = []
+            for w in items {
+                if w.key != new_item.key { updated.push(w.clone()) }
+            }
+            let nm = new_item.name.clone()
+            let pr = omashop.model.format_money(new_item.last_price_cents, new_item.currency)
+            updated.push(move new_item)
+            omashop.alerts.save_watchlist(updated)
+            print_out("Watching ${nm} (${pr}) — ${updated.len()} item(s) total\n")
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("omashop watch: unknown subcommand '${sub}' (use list, add, or rm)")
+        return 1u8
+    }
+    if cmd == "alerts" {
+        let sub = if args.len() >= 2u64 && !args[1u64].starts_with("-") { args[1u64] } else { "check" }
+        if sub == "enable" {
+            match omashop.alerts.set_alerts_timer_enabled(true) {
+                .Ok(msg) => { print_out("${msg}\n"); return 0u8 }
+                .Err(err) => { std.sys.Stdio.eprintln("omashop alerts: ${err}"); return 1u8 }
+            }
+        }
+        if sub == "disable" {
+            match omashop.alerts.set_alerts_timer_enabled(false) {
+                .Ok(msg) => { print_out("${msg}\n"); return 0u8 }
+                .Err(err) => { std.sys.Stdio.eprintln("omashop alerts: ${err}"); return 1u8 }
+            }
+        }
+        if sub == "status" {
+            let enabled = omashop.alerts.is_alerts_timer_enabled()
+            let wl = omashop.alerts.load_watchlist()
+            let hist = omashop.alerts.load_alerts()
+            if json_mode {
+                print_out("{\"timerEnabled\":${if enabled { "true" } else { "false" }},\"watchedCount\":${wl.len()},\"recentAlerts\":${hist.len()}}\n")
+                return 0u8
+            }
+            print_out("15m background alert timer: ${if enabled { "ENABLED" } else { "DISABLED" }}\nWatched items: ${wl.len()}\nRecent alerts: ${hist.len()}\n")
+            return 0u8
+        }
+        if sub == "check" {
+            let notify = has_flag(args, "--notify")
+            let country = flag_value(args, "--country") ?? "US"
+            let now_s = omashop.net.now_unix_secs()
+            let items = omashop.alerts.load_watchlist()
+            let new_events: Vec<omashop.model.AlertEvent> = []
+
+            if !items.is_empty() {
+                let ids: Vec<str> = []
+                let need_picks = false
+                for w in items {
+                    if !w.shopify_product_id.is_empty() && !ids.contains(w.shopify_product_id) {
+                        ids.push(w.shopify_product_id.clone())
+                    } else if !w.slug.is_empty() {
+                        need_picks = true
+                    }
+                }
+                let picks: Vec<omashop.model.Pick> = []
+                if need_picks {
+                    let rp = omashop.net.get_sync("${api_base}/api/v1/picks?country=${omashop.model.url_encode(country)}&via=omashop-alerts", 15000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
+                    if rp.status == 200i64 { picks = omashop.model.parse_picks_json(rp.body) }
+                }
+                let offers: Vec<omashop.model.SearchOffer> = []
+                if !ids.is_empty() {
+                    let b = std.bytes.Bytes.new()
+                    b.push_str("{\"country\":")
+                    b.push_str(omashop.model.json_quote(country))
+                    b.push_str(",\"ids\":[")
+                    let lim = if ids.len() > 10u64 { 10u64 } else { ids.len() }
+                    for i in 0..lim {
+                        if i > 0u64 { b.push_byte(44u8) }
+                        b.push_str(omashop.model.json_quote(ids[i]))
+                    }
+                    b.push_str("]}")
+                    let body = b.to_str() catch { _ => "{\"ids\":[]}" }
+                    let rl = omashop.net.post_json_sync("${api_base}/api/v1/lookup", body, 15000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
+                    if rl.status == 200i64 { offers = omashop.model.parse_lookup_json(rl.body) }
+                }
+                let wl_ev = omashop.alerts.diff_watchlist(mut items, picks, offers, now_s)
+                omashop.alerts.save_watchlist(items)
+                for ev in wl_ev { new_events.push(ev.clone()) }
+            }
+
+            // Check active Shop orders for shipment / delivery status transitions
+            let snaps = omashop.alerts.load_order_snapshots()
+            if omashop.shop.run_sync(omashop.shop.argv_orders("", "active", 20u64), 15000u64) is .Ok(ord_bytes) {
+                let live_orders = omashop.model.parse_shop_orders_json(ord_bytes)
+                if !live_orders.is_empty() {
+                    let ord_ev = omashop.alerts.diff_orders(mut snaps, live_orders, now_s)
+                    omashop.alerts.save_order_snapshots(snaps)
+                    for ev in ord_ev { new_events.push(ev.clone()) }
+                }
+            }
+
+            if !new_events.is_empty() {
+                let hist = omashop.alerts.load_alerts()
+                let merged = omashop.alerts.merge_alerts(new_events, hist)
+                omashop.alerts.save_alerts(merged)
+                if notify {
+                    for ev in new_events {
+                        omashop.alerts.send_notification_sync(ev.title, ev.body)
+                    }
+                }
+            }
+
+            if json_mode {
+                print_out(omashop.alerts.serialize_alerts_json(new_events))
+                return 0u8
+            }
+            if new_events.is_empty() {
+                print_out("Checked ${items.len()} watched item(s) and active Shop orders: no new alerts.\n")
+                return 0u8
+            }
+            for ev in new_events {
+                print_out("[${ev.kind}] ${ev.title} — ${ev.body}\n")
+            }
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("omashop alerts: unknown subcommand '${sub}' (use check, enable, disable, or status)")
+        return 1u8
     }
     if cmd == "account" {
         match omashop.shop.run_sync(omashop.shop.argv_account(), 15000u64) {

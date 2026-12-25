@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Install Omashop for Omarchy from its latest GitHub release:
+# Install Omashop (Linux / Omarchy x86_64 & aarch64, macOS 15+ Apple Silicon)
+# from its latest GitHub release:
 #
-#   curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash
+#   Linux: curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash
+#   macOS: curl -fsSL https://ferdousbhai.com/omashop/install.sh | bash
 #
 # Idempotent: safe to re-run to update to the latest release. Pass --with-skill
 # to also register the coding-agent skill (~/.agents/skills/omashop), or --user
-# to install under ~/.local without sudo.
+# to install under ~/.local (and ~/Applications on macOS) without sudo.
 set -euo pipefail
 
 REPO="ferdousbhai/omashop"
-RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.1.1}"
+RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.2.0}"
 BASE_URL="${OMASHOP_RELEASES:-https://github.com/$REPO/releases/download/$RELEASE_TAG}"
 WITH_SKILL=0
 USER_INSTALL=0
@@ -19,7 +21,7 @@ for arg in "$@"; do
     --with-skill) WITH_SKILL=1 ;;
     --user) USER_INSTALL=1 ;;
     -h|--help)
-      echo "Usage: sudo bash install.sh [--with-skill] [--user]"
+      echo "Usage: bash install.sh [--with-skill] [--user]"
       exit 0
       ;;
     *)
@@ -34,28 +36,46 @@ die() {
   exit 1
 }
 
-for tool in curl tar sha256sum install; do
+for tool in curl tar install; do
   command -v "$tool" >/dev/null || die "$tool is required."
 done
 
+OS="$(uname -s)"
 ARCH="$(uname -m)"
-case "$ARCH" in
-  x86_64|aarch64) ;;
-  *) die "unsupported architecture: $ARCH (expected x86_64 or aarch64)." ;;
+TARGET=""
+case "$OS:$ARCH" in
+  Linux:x86_64)  TARGET="x86_64" ;;
+  Linux:aarch64) TARGET="aarch64" ;;
+  Darwin:arm64)  TARGET="macos-arm64" ;;
+  *) die "unsupported platform: $OS/$ARCH (expected Linux x86_64/aarch64 or macOS arm64)." ;;
 esac
 
 SUDO=""
-if (( USER_INSTALL )); then
-  PREFIX="${OMASHOP_PREFIX:-$HOME/.local}"
+if [[ $OS == Darwin ]]; then
+  if (( USER_INSTALL )) || [[ ! -w /Applications ]]; then
+    USER_INSTALL=1
+    PREFIX="${OMASHOP_PREFIX:-$HOME/.local}"
+    APP_DIR="$HOME/Applications"
+  else
+    PREFIX="${OMASHOP_PREFIX:-/usr/local}"
+    APP_DIR="/Applications"
+    if [[ ! -w "$PREFIX/bin" ]] 2>/dev/null; then
+      PREFIX="$HOME/.local"
+    fi
+  fi
 else
-  PREFIX="/usr"
-  if (( EUID != 0 )); then
-    command -v sudo >/dev/null || die "run with sudo (or pass --user to install into ~/.local)."
-    SUDO="sudo"
+  if (( USER_INSTALL )); then
+    PREFIX="${OMASHOP_PREFIX:-$HOME/.local}"
+  else
+    PREFIX="/usr"
+    if (( EUID != 0 )); then
+      command -v sudo >/dev/null || die "run with sudo (or pass --user to install into ~/.local)."
+      SUDO="sudo"
+    fi
   fi
 fi
 
-if (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
+if [[ $OS == Linux ]] && (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
   $SUDO pacman -S --needed --noconfirm curl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig xdg-utils
 fi
 
@@ -70,25 +90,47 @@ verify_asset() {
   local line
   line="$(awk -v target="$name" '$2 == target || $2 == "*" target { print $1 "  " target; exit }' "$WORK/SHA256SUMS")"
   [[ -n $line ]] || die "SHA256SUMS has no entry for $name."
-  (cd -- "$WORK" && printf '%s\n' "$line" | sha256sum -c --status -) \
-    || die "SHA-256 verification failed for $name."
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd -- "$WORK" && printf '%s\n' "$line" | sha256sum -c --status -) \
+      || die "SHA-256 verification failed for $name."
+  elif command -v shasum >/dev/null 2>&1; then
+    (cd -- "$WORK" && printf '%s\n' "$line" | shasum -a 256 -c --status -) \
+      || die "SHA-256 verification failed for $name."
+  else
+    die "sha256sum or shasum is required for SHA-256 verification."
+  fi
 }
 
-BIN_ASSET="omashop-${VERSION}-${ARCH}.tar.gz"
-echo "Downloading Omashop ${VERSION} (${ARCH})..."
+BIN_ASSET="omashop-${VERSION}-${TARGET}.tar.gz"
+echo "Downloading Omashop ${VERSION} (${TARGET})..."
 curl -fsSL -o "$WORK/$BIN_ASSET" "$BASE_URL/$BIN_ASSET"
 verify_asset "$BIN_ASSET"
 tar -xzf "$WORK/$BIN_ASSET" -C "$WORK"
-STAGE="$WORK/omashop-${VERSION}-${ARCH}"
+STAGE="$WORK/omashop-${VERSION}-${TARGET}"
 
-$SUDO install -d "$PREFIX/lib/omashop" "$PREFIX/bin" \
-  "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps" \
-  "$PREFIX/share/licenses/omashop"
+if [[ $OS == Darwin ]]; then
+  mkdir -p "$PREFIX/bin" "$APP_DIR"
+  rm -rf "$APP_DIR/Omashop.app"
+  cp -R "$STAGE/Omashop.app" "$APP_DIR/Omashop.app"
+  cat > "$WORK/omashop-wrapper" <<EOF
+#!/usr/bin/env bash
+for dir in "\$HOME/.local/share/mise/shims" "\$HOME/.local/bin" "/opt/homebrew/bin" "/usr/local/bin"; do
+  if [[ -d "\$dir" && ":\$PATH:" != *":\$dir:"* ]]; then
+    export PATH="\$dir:\$PATH"
+  fi
+done
+exec "$APP_DIR/Omashop.app/Contents/MacOS/omashop" "\$@"
+EOF
+  install -m755 "$WORK/omashop-wrapper" "$PREFIX/bin/omashop"
+else
+  $SUDO install -d "$PREFIX/lib/omashop" "$PREFIX/bin" \
+    "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps" \
+    "$PREFIX/share/licenses/omashop"
 
-$SUDO install -m755 "$STAGE/omashop" "$PREFIX/lib/omashop/omashop"
-$SUDO install -m755 "$STAGE/libwgpu_native.so" "$PREFIX/lib/omashop/libwgpu_native.so"
+  $SUDO install -m755 "$STAGE/omashop" "$PREFIX/lib/omashop/omashop"
+  $SUDO install -m755 "$STAGE/libwgpu_native.so" "$PREFIX/lib/omashop/libwgpu_native.so"
 
-cat > "$WORK/omashop-wrapper" <<EOF
+  cat > "$WORK/omashop-wrapper" <<EOF
 #!/usr/bin/env bash
 export LD_LIBRARY_PATH="$PREFIX/lib/omashop\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 for dir in "\$HOME/.local/share/mise/shims" "\$HOME/.local/bin" "\$HOME/.npm-global/bin"; do
@@ -98,19 +140,19 @@ for dir in "\$HOME/.local/share/mise/shims" "\$HOME/.local/bin" "\$HOME/.npm-glo
 done
 exec "$PREFIX/lib/omashop/omashop" "\$@"
 EOF
-$SUDO install -m755 "$WORK/omashop-wrapper" "$PREFIX/bin/omashop"
+  $SUDO install -m755 "$WORK/omashop-wrapper" "$PREFIX/bin/omashop"
 
-$SUDO install -m644 "$STAGE/omashop.desktop" "$PREFIX/share/applications/omashop.desktop"
-$SUDO install -m644 "$STAGE/omashop.svg" "$PREFIX/share/icons/hicolor/scalable/apps/omashop.svg"
-$SUDO install -m644 "$STAGE/LICENSE" "$PREFIX/share/licenses/omashop/LICENSE"
+  $SUDO install -m644 "$STAGE/omashop.desktop" "$PREFIX/share/applications/omashop.desktop"
+  $SUDO install -m644 "$STAGE/omashop.svg" "$PREFIX/share/icons/hicolor/scalable/apps/omashop.svg"
+  $SUDO install -m644 "$STAGE/LICENSE" "$PREFIX/share/licenses/omashop/LICENSE"
 
-command -v update-desktop-database >/dev/null && $SUDO update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
-command -v gtk-update-icon-cache >/dev/null && $SUDO gtk-update-icon-cache -q -t -f "$PREFIX/share/icons/hicolor" 2>/dev/null || true
+  command -v update-desktop-database >/dev/null && $SUDO update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
+  command -v gtk-update-icon-cache >/dev/null && $SUDO gtk-update-icon-cache -q -t -f "$PREFIX/share/icons/hicolor" 2>/dev/null || true
+fi
 
 # Ensure Shopify's official `shop` CLI is installed for native Shop account, orders, and checkout.
-# Check both system PATH and the invoking user's mise/local shims so sudo doesn't miss an existing install.
 TARGET_HOME="$HOME"
-if (( ! USER_INSTALL )) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+if [[ $OS == Linux ]] && (( ! USER_INSTALL )) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
   SUDO_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)"
   [[ -n $SUDO_HOME ]] && TARGET_HOME="$SUDO_HOME"
 fi
@@ -119,17 +161,18 @@ has_shop() {
   command -v shop >/dev/null 2>&1 \
     || [[ -x "$TARGET_HOME/.local/share/mise/shims/shop" ]] \
     || [[ -x "$TARGET_HOME/.local/bin/shop" ]] \
-    || [[ -x "$TARGET_HOME/.npm-global/bin/shop" ]]
+    || [[ -x "$TARGET_HOME/.npm-global/bin/shop" ]] \
+    || [[ -x "/opt/homebrew/bin/shop" ]]
 }
 
 if ! has_shop; then
-  if ! command -v npm >/dev/null 2>&1 && (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
+  if [[ $OS == Linux ]] && ! command -v npm >/dev/null 2>&1 && (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
     # Install npm only (never force non-LTS nodejs, which conflicts with nodejs-lts-*)
     $SUDO pacman -S --needed --noconfirm npm || true
   fi
   if command -v npm >/dev/null 2>&1; then
     echo "Installing Shopify CLI (@shopify/shop)..."
-    if (( USER_INSTALL )); then
+    if (( USER_INSTALL )) || [[ $OS == Darwin ]]; then
       npm install -g @shopify/shop || true
     else
       $SUDO npm install -g @shopify/shop || true
@@ -140,11 +183,15 @@ if ! has_shop; then
 fi
 
 if (( WITH_SKILL )); then
-  if (( ! USER_INSTALL )) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+  if [[ $OS == Linux ]] && (( ! USER_INSTALL )) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
     sudo -u "$SUDO_USER" "$PREFIX/bin/omashop" skill install >/dev/null || true
   else
     "$PREFIX/bin/omashop" skill install >/dev/null || true
   fi
 fi
 
-echo "Installed Omashop ${VERSION} to $PREFIX/bin/omashop (launch via 'omashop' or Omarchy launcher)."
+if [[ $OS == Darwin ]]; then
+  echo "Installed Omashop ${VERSION} to $APP_DIR/Omashop.app and $PREFIX/bin/omashop."
+else
+  echo "Installed Omashop ${VERSION} to $PREFIX/bin/omashop (launch via 'omashop' or Omarchy launcher)."
+fi

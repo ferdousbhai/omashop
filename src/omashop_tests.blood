@@ -1,0 +1,147 @@
+namespace omashop.tests
+
+test "parse_hex_rgb handles quoted, bare, and trailing comments" {
+    assert omashop.theme.parse_hex_rgb("\"#7aa2f7\"") == .Some(0x7aa2f7u32)
+    assert omashop.theme.parse_hex_rgb("#1a1b26 # dark bg") == .Some(0x1a1b26u32)
+    assert omashop.theme.parse_hex_rgb("'#eff1f5'") == .Some(0xeff1f5u32)
+    assert omashop.theme.parse_hex_rgb("invalid") == .None
+}
+
+test "parse_colors_toml detects dark and light Omarchy themes and rounding" {
+    let dark_toml = """
+mode = "dark"
+accent = "#7aa2f7"
+background = "#1a1b26"
+foreground = "#c0caf5"
+green = "#9ece6a"
+"""
+    let dp = omashop.theme.parse_colors_toml(dark_toml, 0.0)
+    assert !dp.light
+    assert dp.radius == 0.0
+    assert dp.small_radius() == 0.0
+
+    let light_toml = """
+mode = "light"
+accent = "#1e66f5"
+background = "#eff1f5"
+foreground = "#4c4f69"
+"""
+    let lp = omashop.theme.parse_colors_toml(light_toml, 8.0)
+    assert lp.light
+    assert lp.radius == 8.0
+    assert lp.small_radius() == 4.0
+}
+
+test "format_money and extract_host and url_encode and shopify_thumb_url work cleanly" {
+    assert omashop.model.format_money(2995u64, "USD") == "$29.95"
+    assert omashop.model.format_money(4000u64, "USD") == "$40"
+    assert omashop.model.format_money(8005u64, "CAD") == "CA$80.05"
+    assert omashop.model.extract_host("https://store.example.com/cart/1:1?shcgid=1") == "store.example.com"
+    assert omashop.model.url_encode("rain jacket & coat") == "rain%20jacket%20%26%20coat"
+    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg") == "https://cdn.shopify.com/s/files/1/a.jpg?width=256"
+    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg?v=1") == "https://cdn.shopify.com/s/files/1/a.jpg?v=1&width=256"
+}
+
+test "parse_stacks_json handles previewPicks and totalPriceFormatted" {
+    let sample = r#"{"stacks":[{"slug":"deep-sleep","name":"Deep Sleep Stack","shortName":"Deep Sleep","summary":"Cool sleep.","totalPriceCents":75400,"totalPriceFormatted":"$754","comparableTotalFormatted":"$3,527","savingsFormatted":"$2,773","comparableLabel":"Pod 4","previewPicks":[{"slug":"bedjet-3","name":"BedJet 3"}]}]}"#
+    let stacks = omashop.model.parse_stacks_json(std.bytes.of_str(sample))
+    assert stacks.len() == 1u64
+    assert stacks[0u64].total_formatted == "$754"
+    assert stacks[0u64].savings_formatted == "$2,773"
+    assert stacks[0u64].pick_slugs.len() == 1u64
+    assert stacks[0u64].pick_names[0u64] == "BedJet 3"
+}
+
+test "parse_picks_json parses upgraded.living pick contract verbatim" {
+    let sample = r#"{"picks":[{"slug":"creapure-creatine","category":"supplements","categoryLabel":"Supplements","slot":"creatine","name":"Creapure Creatine","brand":"Momentous","evidenceGrade":"A","unitCostLabel":"$0.55 / 5g dose","overpricedTrap":"Proprietary blends","valueNote":"NSF Certified","priceCents":3995,"priceFormatted":"$39.95","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Momentous","buyChannel":"shopify-ucp","buyUrl":"https://livemomentous.com/products/creatine?shcgid=cg1&shclid=cl1","checkoutUrl":"https://livemomentous.com/cart/1:1?shcgid=cg1&shclid=cl1","isDirectShopifyLink":true,"verdict":"Third-party tested Creapure.","evidence":"Meta-analyses confirm strength.","whyNotOthers":"Skip uncertified bulk.","certifications":["NSF Certified for Sport","Vegan"],"specs":{"Form":"Monohydrate","Dose":"5g"},"shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1","shippingSummary":"Free shipping","rating":{"value":4.9,"count":210},"imageUrl":"https://cdn.shopify.com/s/files/1/c.jpg"}]}"#
+    let picks = omashop.model.parse_picks_json(std.bytes.of_str(sample))
+    assert picks.len() == 1u64
+    assert picks[0u64].slug == "creapure-creatine"
+    assert picks[0u64].has_live_price
+    assert picks[0u64].buy_url == "https://livemomentous.com/products/creatine?shcgid=cg1&shclid=cl1"
+    assert picks[0u64].checkout_url == "https://livemomentous.com/cart/1:1?shcgid=cg1&shclid=cl1"
+    assert picks[0u64].certifications.len() == 2u64
+    assert picks[0u64].specs_keys.len() == 2u64
+    assert picks[0u64].rating_count == 210u64
+}
+
+test "parse_search_json preserves cursor and verbatim Shopify attribution URLs" {
+    let sample = r#"{"nextCursor":"cur_2","messages":["Filtered by US"],"offers":[{"shopifyProductId":"gid://shopify/Product/9","shopifyVariantId":"gid://shopify/ProductVariant/99","title":"Organic Linen Sheet Set","variantTitle":"Queen / Natural","priceCents":14900,"currency":"USD","available":true,"merchantName":"Loom Co","merchantDomain":"loom.example.com","productUrl":"https://loom.example.com/p/linen?shcgid=a&shclid=b","checkoutUrl":"https://loom.example.com/cart/99:1?shcgid=a&shclid=b","shippingSummary":"Free shipping","promoted":true}]}"#
+    let sr = omashop.model.parse_search_json(std.bytes.of_str(sample))
+    assert sr.next_cursor == "cur_2"
+    assert sr.offers.len() == 1u64
+    assert sr.offers[0u64].merchant_domain == "loom.example.com"
+    assert sr.offers[0u64].checkout_url == "https://loom.example.com/cart/99:1?shcgid=a&shclid=b"
+    assert sr.offers[0u64].promoted
+}
+
+test "parse_shop_account_json and parse_shop_checkout_json preserve opaque instrument JSON" {
+    let acc_json = r#"{"ok":true,"v":1,"data":{"buyer":{"email":"a@b.com","first_name":"Ferdous","last_name":"K"},"preferred_address_id":"addr_1","addresses":[{"id":"addr_1","street_address":"123 Main","address_locality":"Austin","address_region":"TX","address_country":"US"}]}}"#
+    let acc = omashop.model.parse_shop_account_json(std.bytes.of_str(acc_json))
+    assert acc.signed_in
+    assert acc.name == "Ferdous K"
+    assert acc.addresses.len() == 1u64
+    assert acc.addresses[0u64].country == "US"
+
+    let co_json = r#"{"ok":true,"v":1,"data":{"checkout":{"id":"co_42","status":"ready_for_complete","currency":"USD","continue_url":"https://shop.app/checkout/42","totals":[{"type":"subtotal","amount":3995},{"type":"shipping","amount":0},{"type":"total","amount":3995}],"payment":{"instruments":[{"id":"inst_1","handler_id":"dev.shopify.shop_pay","type":"card","display":{"brand":"Visa","last_digits":"4242"},"credential":{"type":"shop_pay_token","opaque":"xyz"}}]}}}}"#
+    let co = omashop.model.parse_shop_checkout_json(std.bytes.of_str(co_json), "store.com", "Store")
+    assert co.checkout_id == "co_42"
+    assert co.status == "ready_for_complete"
+    assert co.total_formatted == "$39.95"
+    assert co.instruments.len() == 1u64
+    assert co.instruments[0u64].label == "Visa •••• 4242"
+    assert co.instruments[0u64].raw_json.contains("shop_pay_token")
+}
+
+test "checkout complete argv injects only selected:true on exact instrument object" {
+    let argv = omashop.shop.argv_checkout_complete("store.com", "co_42", r#"{"id":"inst_1","type":"card"}"#)
+    assert argv.len() == 7u64
+    assert argv[0u64] == "shop"
+    assert argv[1u64] == "checkout"
+    assert argv[2u64] == "complete"
+    assert argv[4u64].contains("\"selected\":true,\"id\":\"inst_1\"")
+}
+
+test "cache enforces <=480s offer TTL ceiling" {
+    assert omashop.cache.OFFER_TTL_SECS <= 480u64
+    assert omashop.cache.OFFER_TTL_SECS > 0u64
+}
+
+test "reducer filters curated picks, manages bag quantities, and blocks double checkout submit" {
+    let s = omashop.state.AppState.new("https://upgraded.living", omashop.theme.Palette.default_dark())
+    let sample = r#"{"picks":[{"slug":"p1","category":"sleep","categoryLabel":"Sleep","slot":"mask","name":"Blackout Mask","brand":"Manta","evidenceGrade":"A","unitCostLabel":"$35 once","priceCents":3500,"priceFormatted":"$35","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Manta","buyChannel":"shopify-ucp","buyUrl":"https://manta.com/p/mask","checkoutUrl":"https://manta.com/cart/1:1","isDirectShopifyLink":true,"verdict":"Zero eye pressure.","shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1"},{"slug":"p2","category":"kitchen","categoryLabel":"Kitchen","slot":"kettle","name":"Steel Kettle","brand":"Fellow","evidenceGrade":"B","unitCostLabel":"$99 once","priceCents":9900,"priceFormatted":"$99","currency":"USD","available":true,"priceSource":"reference","merchantName":"Fellow","buyChannel":"affiliate","buyUrl":"https://upgraded.living/go/p2","isDirectShopifyLink":false,"verdict":"Stainless interior."}]}"#
+    let _ = s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(sample)), "test")
+    assert s.filtered_indices.len() == 2u64
+
+    let _ = omashop.state.reduce(mut s, .SelectCategory { index: 1u64 })
+    assert s.filtered_indices.len() == 1u64
+    assert s.picks[s.filtered_indices[0u64]].slug == "p1"
+
+    let _ = omashop.state.reduce(mut s, .AddSelectedToBag)
+    let _ = omashop.state.reduce(mut s, .AddSelectedToBag)
+    assert s.bag.len() == 1u64
+    assert s.bag[0u64].quantity == 2u64
+
+    // Double complete_checkout submit must be blocked while checkout_submitting is true
+    s.checkout = .Some(omashop.model.CheckoutSession {
+        checkout_id: "co_1"
+        shop_domain: "manta.com"
+        merchant_name: "Manta"
+        status: "ready_for_complete"
+        total_formatted: "$35"
+        subtotal_formatted: "$35"
+        shipping_formatted: "$0"
+        tax_formatted: "$0"
+        continue_url: ""
+        messages: []
+        instruments: [omashop.model.PaymentInstrument { id: "i1", label: "Card", raw_json: "{\"id\":\"i1\"}" }]
+        raw_checkout_json: "{}"
+        order_id: ""
+        error_message: ""
+    })
+    let fx1 = omashop.state.reduce(mut s, .ConfirmCompleteCheckout)
+    assert fx1.len() == 1u64
+    assert s.checkout_submitting
+    let fx2 = omashop.state.reduce(mut s, .ConfirmCompleteCheckout)
+    assert fx2.len() == 0u64
+}

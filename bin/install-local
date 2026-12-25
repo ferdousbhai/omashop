@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PREFIX="${OMASHOP_PREFIX:-$HOME/.local}"
+
+if [ ! -x "$ROOT/build/omashop" ]; then
+  "$ROOT/bin/build"
+fi
+
+# Ensure Shopify's official `shop` CLI is installed for native Shop account, orders, and checkout
+if ! command -v shop >/dev/null 2>&1; then
+  if command -v npm >/dev/null 2>&1; then
+    echo "Installing Shopify CLI (@shopify/shop)..."
+    npm install -g @shopify/shop
+  else
+    echo "Warning: 'shop' CLI not found and 'npm' is unavailable. Install Node + 'npm i -g @shopify/shop' for native Shop checkout and orders." >&2
+  fi
+fi
+
+install -d "$PREFIX/lib/omashop" "$PREFIX/bin" \
+  "$PREFIX/share/applications" "$PREFIX/share/icons/hicolor/scalable/apps"
+
+install -m755 "$ROOT/build/omashop" "$PREFIX/lib/omashop/omashop"
+install -m755 "$ROOT/vendor/ui/vendor/lib/libwgpu_native.so" "$PREFIX/lib/omashop/libwgpu_native.so"
+
+cat > "$PREFIX/bin/omashop" <<EOF
+#!/usr/bin/env bash
+export LD_LIBRARY_PATH="$PREFIX/lib/omashop\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+exec "$PREFIX/lib/omashop/omashop" "\$@"
+EOF
+chmod 755 "$PREFIX/bin/omashop"
+
+install -m644 "$ROOT/share/omashop.desktop" "$PREFIX/share/applications/omashop.desktop"
+install -m644 "$ROOT/share/omashop.svg" "$PREFIX/share/icons/hicolor/scalable/apps/omashop.svg"
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$PREFIX/share/applications" 2>/dev/null || true
+fi
+
+echo "Installed omashop to $PREFIX/bin/omashop (launcher entry: $PREFIX/share/applications/omashop.desktop)"

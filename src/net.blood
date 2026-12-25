@@ -1,0 +1,183 @@
+namespace omashop.net
+
+/// Raw audited C23 FFI bindings over system libcurl.so.4, pthread+eventfd worker, and xdg-open.
+pub extern service RawNet {
+    fn http_request(
+        method: i32,
+        url: [u8],
+        body: [u8],
+        timeout_ms: u64,
+        mut out_buf: [u8],
+        mut out_len: u64,
+        mut out_status: i64,
+    ) -> i32 = "omashop_http_request"
+
+    fn bg_init() -> i32 = "omashop_bg_init"
+
+    fn bg_submit_http(
+        job_id: u64,
+        kind: u32,
+        method: i32,
+        url: [u8],
+        body: [u8],
+        timeout_ms: u64,
+    ) -> i32 = "omashop_bg_submit_http"
+
+    fn bg_submit_cmd(
+        job_id: u64,
+        kind: u32,
+        argv_nul: [u8],
+        timeout_ms: u64,
+    ) -> i32 = "omashop_bg_submit_cmd"
+
+    fn bg_poll_meta(
+        mut out_job_id: u64,
+        mut out_kind: u32,
+        mut out_status: i64,
+        mut out_len: u64,
+    ) -> i32 = "omashop_bg_poll_meta"
+
+    fn bg_take_body(mut out_buf: [u8]) -> i64 = "omashop_bg_take_body"
+
+    fn bg_shutdown() -> i32 = "omashop_bg_shutdown"
+
+    fn open_url(url: [u8]) -> i32 = "omashop_open_url"
+
+    fn unix_secs() -> u64 = "omashop_unix_secs"
+}
+
+pub struct HttpError {
+    pub code: i32
+    pub message: str
+}
+
+pub struct HttpResponse {
+    pub status: i64
+    pub body: Vec<u8>
+}
+
+pub struct BgResult {
+    pub job_id: u64
+    pub kind: u32
+    pub status: i64
+    pub body: Vec<u8>
+}
+
+// Job kind tags for background worker results
+pub const JOB_PICKS: u32 = 1u32
+pub const JOB_STACKS: u32 = 2u32
+pub const JOB_SEARCH: u32 = 3u32
+pub const JOB_IMAGE: u32 = 4u32
+pub const JOB_COMPARE: u32 = 5u32
+pub const JOB_SHOP_ACCOUNT: u32 = 6u32
+pub const JOB_SHOP_ORDERS: u32 = 7u32
+pub const JOB_SHOP_LOGIN_START: u32 = 8u32
+pub const JOB_SHOP_LOGIN_WAIT: u32 = 9u32
+pub const JOB_SHOP_PRODUCT: u32 = 10u32
+pub const JOB_SHOP_CART: u32 = 11u32
+pub const JOB_SHOP_CHECKOUT_CREATE: u32 = 12u32
+pub const JOB_SHOP_CHECKOUT_UPDATE: u32 = 13u32
+pub const JOB_SHOP_CHECKOUT_COMPLETE: u32 = 14u32
+pub const JOB_CLICK_BEACON: u32 = 15u32
+pub const JOB_CATEGORIES: u32 = 16u32
+pub const JOB_SHOP_LOGOUT: u32 = 17u32
+
+pub fn get_sync(url: str, timeout_ms: u64) -> HttpResponse needs { RawNet } fails { HttpError } {
+    let cap: u64 = 4u64 * 1024u64 * 1024u64
+    let buf: Vec<u8> = Vec.with_capacity(cap)
+    for _ in 0..cap { buf.push(0u8) }
+    let out_len: u64 = 0u64
+    let out_status: i64 = 0i64
+    let empty: Vec<u8> = []
+    let rc = RawNet.http_request(
+        0i32,
+        std.bytes.of_str(url),
+        empty,
+        timeout_ms,
+        mut buf,
+        mut out_len,
+        mut out_status,
+    )
+    if rc != 0i32 {
+        fail HttpError { code: rc, message: "HTTP GET failed (curl rc=${rc})" }
+    }
+    let trimmed = buf.slice(0u64, out_len)
+    HttpResponse { status: out_status, body: trimmed }
+}
+
+pub fn post_json_sync(url: str, body: str, timeout_ms: u64) -> HttpResponse needs { RawNet } fails { HttpError } {
+    let cap: u64 = 4u64 * 1024u64 * 1024u64
+    let buf: Vec<u8> = Vec.with_capacity(cap)
+    for _ in 0..cap { buf.push(0u8) }
+    let out_len: u64 = 0u64
+    let out_status: i64 = 0i64
+    let rc = RawNet.http_request(
+        1i32,
+        std.bytes.of_str(url),
+        std.bytes.of_str(body),
+        timeout_ms,
+        mut buf,
+        mut out_len,
+        mut out_status,
+    )
+    if rc != 0i32 {
+        fail HttpError { code: rc, message: "HTTP POST failed (curl rc=${rc})" }
+    }
+    let trimmed = buf.slice(0u64, out_len)
+    HttpResponse { status: out_status, body: trimmed }
+}
+
+pub fn encode_argv_nul(args: Vec<str>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for a in args {
+        b.push_str(a)
+        b.push_byte(0u8)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn bg_init() -> i32 needs { RawNet } {
+    RawNet.bg_init()
+}
+
+pub fn bg_shutdown() needs { RawNet } {
+    let _ = RawNet.bg_shutdown()
+}
+
+pub fn bg_get(job_id: u64, kind: u32, url: str, timeout_ms: u64) -> bool needs { RawNet } {
+    let empty: Vec<u8> = []
+    RawNet.bg_submit_http(job_id, kind, 0i32, std.bytes.of_str(url), empty, timeout_ms) == 0i32
+}
+
+pub fn bg_post_json(job_id: u64, kind: u32, url: str, body: str, timeout_ms: u64) -> bool needs { RawNet } {
+    RawNet.bg_submit_http(job_id, kind, 1i32, std.bytes.of_str(url), std.bytes.of_str(body), timeout_ms) == 0i32
+}
+
+pub fn bg_cmd(job_id: u64, kind: u32, args: Vec<str>, timeout_ms: u64) -> bool needs { RawNet } {
+    let encoded = encode_argv_nul(args)
+    RawNet.bg_submit_cmd(job_id, kind, encoded, timeout_ms) == 0i32
+}
+
+pub fn bg_drain_one() -> Option<BgResult> needs { RawNet } {
+    let job_id: u64 = 0u64
+    let kind: u32 = 0u32
+    let status: i64 = 0i64
+    let len: u64 = 0u64
+    if RawNet.bg_poll_meta(mut job_id, mut kind, mut status, mut len) == 0i32 {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.with_capacity(len)
+    for _ in 0..len { buf.push(0u8) }
+    let copied = RawNet.bg_take_body(mut buf)
+    let actual = if copied > 0i64 { copied.to_u64() } else { 0u64 }
+    let out = if actual < buf.len() { buf.slice(0u64, actual) } else { buf }
+    .Some(BgResult { job_id, kind, status, body: out })
+}
+
+pub fn open_browser(url: str) -> bool needs { RawNet } {
+    RawNet.open_url(std.bytes.of_str(url)) == 0i32
+}
+
+pub fn now_unix_secs() -> u64 needs { RawNet } {
+    RawNet.unix_secs()
+}

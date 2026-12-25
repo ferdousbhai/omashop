@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omashop
+GenericName=Shopping
+Comment=Curated animal-free picks and live Shopify Global Catalog search
+Exec=omashop
+Icon=omashop
+Terminal=false
+Categories=Network;Utility;
+Keywords=shop;shopify;shopping;store;orders;catalog;upgraded;
+StartupWMClass=omashop

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VER="${WGPU_NATIVE_VERSION:-v29.0.0.0}"
+ARCH="$(uname -m)"
+case "$ARCH" in
+  aarch64|arm64) ASSET="wgpu-linux-aarch64-release.zip" ;;
+  x86_64|amd64)  ASSET="wgpu-linux-x86_64-release.zip" ;;
+  *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+esac
+
+DEST="$ROOT/vendor/ui/vendor"
+if [ -f "$DEST/lib/libwgpu_native.so" ] && [ -f "$DEST/include/webgpu/webgpu.h" ]; then
+  echo "wgpu-native already present at $DEST"
+  exit 0
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+if [ -f "$HOME/.local/wgpu-native/lib/libwgpu_native.so" ] && [ -f "$HOME/.local/wgpu-native/include/webgpu/webgpu.h" ]; then
+  mkdir -p "$DEST/include" "$DEST/lib"
+  cp -a "$HOME/.local/wgpu-native/include/webgpu" "$DEST/include/"
+  cp -a "$HOME/.local/wgpu-native/lib/libwgpu_native.so" "$DEST/lib/"
+  echo "Copied wgpu-native from ~/.local/wgpu-native -> $DEST"
+  exit 0
+fi
+
+curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${VER}/${ASSET}" -o "$TMP/$ASSET"
+unzip -qo "$TMP/$ASSET" -d "$TMP/unpack"
+mkdir -p "$DEST/include" "$DEST/lib"
+cp -a "$TMP/unpack/include/webgpu" "$DEST/include/"
+cp -a "$TMP/unpack/lib/libwgpu_native.so" "$DEST/lib/"
+echo "Installed wgpu-native ${VER} (${ARCH}) into $DEST"

@@ -1,0 +1,935 @@
+namespace omashop.state
+
+pub const DEFAULT_API_BASE: str = "https://upgraded.living"
+
+pub const CATEGORY_SLUGS: [str; 11] = [
+    "", "sleep", "supplements", "kitchen", "home",
+    "air-water", "light", "movement", "measurement", "heat-cold", "daily",
+]
+
+pub const CATEGORY_LABELS: [str; 11] = [
+    "All", "Sleep", "Supps", "Kitchen", "Home",
+    "Air & Water", "Light", "Move", "Measure", "Heat/Cold", "Daily",
+]
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Curated
+    Stacks
+    Search
+    Orders
+}
+
+@derive(Copy, Eq)
+pub enum Overlay {
+    None
+    Account
+    Bag
+    Checkout
+    Compare
+    Help
+}
+
+@derive(Copy, Eq)
+pub enum SearchSort {
+    Relevance
+    PriceAsc
+    PriceDesc
+}
+
+pub enum AppEffect {
+    FetchPicks { country: str }
+    FetchStacks { country: str }
+    FetchSearch {
+        query: str
+        like_id: str
+        country: str
+        currency: str
+        max_price_cents: u64
+        animal_free: bool
+        sort: SearchSort
+        cursor: str
+        append: bool
+    }
+    FetchCompare { query: str, country: str }
+    FetchImage { url: str }
+    FetchShopAccount
+    StartShopLogin
+    WaitShopLogin
+    LogoutShop
+    FetchShopOrders { query: str, activity: str }
+    FetchProductVariants { product_id: str }
+    CreateShopCheckout { shop_domain: str, merchant_name: str, variant_id: str, quantity: u64, country: str }
+    CreateBagCheckout { shop_domain: str, merchant_name: str, items: Vec<omashop.model.BagItem>, country: str }
+    CompleteShopCheckout { shop_domain: str, merchant_name: str, checkout_id: str, instrument_raw_json: str }
+    OpenBrowser { url: str }
+    TrackClick { slug: str, channel: str, surface: str }
+    ReloadTheme
+    Quit
+}
+
+pub enum Msg {
+    Noop
+    WorkerReady
+    SelectTab { tab: Tab }
+    SelectCategory { index: u64 }
+    SelectGrade { grade: str }
+    SetCuratedFilter { text: str }
+    SelectPick { index: u64 }
+    NextItem
+    PrevItem
+    SelectStack { index: u64 }
+    JumpToPickSlug { slug: str }
+    SetSearchQuery { text: str }
+    SetSearchMaxPrice { cents: u64 }
+    CycleCountry
+    ToggleAnimalFree
+    CycleSearchSort
+    RunSearch
+    LoadMoreSearch
+    FindSimilarSelected
+    SelectSearchOffer { index: u64 }
+    LoadSelectedVariants
+    SelectVariant { index: u64 }
+    OpenSelectedBuy
+    StartSelectedNativeCheckout
+    AddSelectedToBag
+    CompareSelected
+    OpenOverlay { overlay: Overlay }
+    CloseOverlay
+    ToggleHelp
+    BagInc { index: u64 }
+    BagDec { index: u64 }
+    BagRemove { index: u64 }
+    CheckoutMerchantBag { merchant_domain: str }
+    SelectPaymentInstrument { index: u64 }
+    ConfirmCompleteCheckout
+    OpenCheckoutContinueUrl
+    RefreshAccount
+    StartShopLogin
+    OpenLoginUrl
+    LogoutShop
+    SetOrdersQuery { text: str }
+    SetOrdersActivity { activity: str }
+    RefreshOrders
+    OpenOrderTracking { index: u64 }
+    RefreshCurated
+    ReloadTheme
+    Quit
+}
+
+pub struct AppState {
+    pub api_base: str
+    pub palette: omashop.theme.Palette
+    pub tab: Tab = .Curated
+    pub overlay: Overlay = .None
+    pub status_line: str = "Loading curated catalog..."
+    pub error_banner: str = ""
+
+    // Curated catalog
+    pub picks: Vec<omashop.model.Pick> = []
+    pub filtered_indices: Vec<u64> = []
+    pub category_idx: u64 = 0u64
+    pub grade_filter: str = ""
+    pub curated_filter: str = ""
+    pub selected_pick_pos: u64 = 0u64
+    pub loading_picks: bool = false
+
+    // Stacks
+    pub stacks: Vec<omashop.model.Stack> = []
+    pub selected_stack_idx: u64 = 0u64
+    pub loading_stacks: bool = false
+
+    // Global Shopify Catalog Search
+    pub search_query: str = ""
+    pub search_like_id: str = ""
+    pub search_like_label: str = ""
+    pub country: str = "US"
+    pub currency: str = "USD"
+    pub search_max_price_cents: u64 = 0u64
+    pub search_animal_free: bool = true
+    pub search_sort: SearchSort = .Relevance
+    pub search_offers: Vec<omashop.model.SearchOffer> = []
+    pub search_next_cursor: str = ""
+    pub search_messages: Vec<str> = []
+    pub selected_offer_idx: u64 = 0u64
+    pub loading_search: bool = false
+
+    // Live variant options (`shop catalog get`)
+    pub variant_product_id: str = ""
+    pub variants: Vec<omashop.model.VariantChoice> = []
+    pub selected_variant_idx: u64 = 0u64
+    pub loading_variants: bool = false
+
+    // Live compare drawer
+    pub compare_title: str = ""
+    pub compare_offers: Vec<omashop.model.SearchOffer> = []
+    pub loading_compare: bool = false
+
+    // Native Shop CLI account, bag, orders, checkout
+    pub account: omashop.model.ShopAccount
+    pub loading_account: bool = false
+    pub login_pending: Option<omashop.model.ShopLoginPending> = .None
+    pub orders: Vec<omashop.model.ShopOrder> = []
+    pub orders_query: str = ""
+    pub orders_activity: str = "all"
+    pub loading_orders: bool = false
+    pub bag: Vec<omashop.model.BagItem> = []
+    pub checkout: Option<omashop.model.CheckoutSession> = .None
+    pub selected_instrument_idx: u64 = 0u64
+    pub loading_checkout: bool = false
+    pub checkout_submitting: bool = false
+
+    // Uploaded GPU thumbnail map (URL -> ui.ImageId) + requested URLs set
+    pub image_ids: Map<str, ui.ImageId>
+    pub image_requested: Set<str>
+}
+
+pub fn AppState.new(api_base: str, palette: omashop.theme.Palette) -> AppState {
+    AppState {
+        api_base: api_base.clone()
+        palette
+        account: omashop.model.ShopAccount {
+            signed_in: false
+            email: ""
+            name: ""
+            preferred_address_id: ""
+            addresses: []
+            error_message: ""
+        }
+        image_ids: Map.new()
+        image_requested: Set.new()
+    }
+}
+
+pub fn AppState.recompute_filtered(mut s: AppState) {
+    let out: Vec<u64> = []
+    let want_cat = CATEGORY_SLUGS[s.category_idx]
+    let q = s.curated_filter.trim()
+    for i in 0..s.picks.len() {
+        let p = s.picks[i]
+        if !want_cat.is_empty() && p.category != want_cat {
+            continue
+        }
+        if !s.grade_filter.is_empty() && p.evidence_grade != s.grade_filter {
+            continue
+        }
+        if !q.is_empty() {
+            let hit = omashop.model.contains_ci(p.name, q) ||
+                omashop.model.contains_ci(p.brand, q) ||
+                omashop.model.contains_ci(p.slot, q) ||
+                omashop.model.contains_ci(p.verdict, q) ||
+                omashop.model.contains_ci(p.category_label, q)
+            if !hit { continue }
+        }
+        out.push(i)
+    }
+    s.filtered_indices = out
+    if s.selected_pick_pos >= s.filtered_indices.len() {
+        s.selected_pick_pos = 0u64
+    }
+}
+
+pub fn AppState.selected_pick_index(s: AppState) -> Option<u64> {
+    if s.filtered_indices.is_empty() || s.selected_pick_pos >= s.filtered_indices.len() {
+        return .None
+    }
+    .Some(s.filtered_indices[s.selected_pick_pos])
+}
+
+pub fn AppState.selected_image_url(s: AppState) -> str {
+    match s.tab {
+        .Curated => {
+            if s.selected_pick_index() is .Some(idx) {
+                return s.picks[idx].image_url.clone()
+            }
+            ""
+        }
+        .Search => {
+            if s.selected_offer_idx < s.search_offers.len() {
+                return s.search_offers[s.selected_offer_idx].image_url.clone()
+            }
+            ""
+        }
+        _ => ""
+    }
+}
+
+pub fn AppState.bag_total_qty(s: AppState) -> u64 {
+    let total: u64 = 0u64
+    for item in s.bag {
+        total += item.quantity
+    }
+    total
+}
+
+pub fn AppState.maybe_request_selected_image(mut s: AppState, mut fx: Vec<AppEffect>) {
+    let url = s.selected_image_url()
+    if url.is_empty() { return }
+    if s.image_ids.contains(url) || s.image_requested.contains(url) { return }
+    let _ = s.image_requested.insert(url.clone())
+    fx.push(AppEffect.FetchImage { url })
+}
+
+pub fn AppState.apply_picks(mut s: AppState, move picks: Vec<omashop.model.Pick>, source_note: str) -> Vec<AppEffect> {
+    let fx: Vec<AppEffect> = []
+    s.picks = move picks
+    s.loading_picks = false
+    s.recompute_filtered()
+    s.status_line = "${s.picks.len()} curated picks (${source_note})"
+    s.maybe_request_selected_image(mut fx)
+    fx
+}
+
+pub fn AppState.apply_stacks(mut s: AppState, move stacks: Vec<omashop.model.Stack>) {
+    s.stacks = move stacks
+    s.loading_stacks = false
+    if s.selected_stack_idx >= s.stacks.len() {
+        s.selected_stack_idx = 0u64
+    }
+}
+
+pub fn AppState.apply_search(mut s: AppState, move res: omashop.model.SearchResult, append: bool) -> Vec<AppEffect> {
+    let fx: Vec<AppEffect> = []
+    s.loading_search = false
+    if append {
+        for off in res.offers {
+            s.search_offers.push(off.clone())
+        }
+    } else {
+        s.search_offers = res.offers
+        s.selected_offer_idx = 0u64
+        s.variants = []
+        s.variant_product_id = ""
+    }
+    s.search_next_cursor = res.next_cursor
+    s.search_messages = res.messages
+    s.status_line = "${s.search_offers.len()} global catalog offers (${s.country}/${s.currency})"
+    s.maybe_request_selected_image(mut fx)
+    fx
+}
+
+pub fn AppState.apply_account(mut s: AppState, move acc: omashop.model.ShopAccount) -> Vec<AppEffect> {
+    let fx: Vec<AppEffect> = []
+    s.loading_account = false
+    let was_signed_in = s.account.signed_in
+    if acc.signed_in {
+        s.login_pending = .None
+        // Adopt buyer's preferred address country automatically if available
+        for addr in acc.addresses {
+            if addr.id == acc.preferred_address_id || s.country == "US" {
+                if !addr.country.is_empty() {
+                    s.country = addr.country.clone()
+                    s.currency = country_default_currency(s.country)
+                }
+                if addr.id == acc.preferred_address_id { break }
+            }
+        }
+    }
+    s.account = move acc
+    if s.account.signed_in && !was_signed_in {
+        s.loading_orders = true
+        fx.push(AppEffect.FetchShopOrders { query: s.orders_query.clone(), activity: s.orders_activity.clone() })
+    }
+    fx
+}
+
+pub fn country_default_currency(cc: str) -> str {
+    if cc == "CA" { "CAD" }
+    else if cc == "GB" { "GBP" }
+    else if cc == "DE" || cc == "FI" || cc == "FR" || cc == "NL" { "EUR" }
+    else { "USD" }
+}
+
+priv fn add_bag_item(mut s: AppState, move item: omashop.model.BagItem) {
+    for i in 0..s.bag.len() {
+        if s.bag[i].shopify_variant_id == item.shopify_variant_id && s.bag[i].merchant_domain == item.merchant_domain {
+            s.bag[i].quantity += 1u64
+            s.status_line = "Bag: ${s.bag_total_qty()} item(s)"
+            return
+        }
+    }
+    s.bag.push(move item)
+    s.status_line = "Added to bag (${s.bag_total_qty()} item(s))"
+}
+
+/// Pure Elm reducer: mutates state and returns side effects to execute off the GUI thread.
+pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
+    let fx: Vec<AppEffect> = []
+    match move msg {
+        .Noop => {}
+        .WorkerReady => {}
+        .Quit => fx.push(AppEffect.Quit)
+        .ReloadTheme => fx.push(AppEffect.ReloadTheme)
+        .SelectTab { tab } => {
+            s.tab = tab
+            s.error_banner = ""
+            if tab == .Stacks && s.stacks.is_empty() && !s.loading_stacks {
+                s.loading_stacks = true
+                fx.push(AppEffect.FetchStacks { country: s.country.clone() })
+            }
+            if tab == .Orders && s.account.signed_in && s.orders.is_empty() && !s.loading_orders {
+                s.loading_orders = true
+                fx.push(AppEffect.FetchShopOrders { query: s.orders_query.clone(), activity: s.orders_activity.clone() })
+            }
+            s.maybe_request_selected_image(mut fx)
+        }
+        .SelectCategory { index } => {
+            if index < 11u64 {
+                s.category_idx = index
+                s.selected_pick_pos = 0u64
+                s.recompute_filtered()
+                s.maybe_request_selected_image(mut fx)
+            }
+        }
+        .SelectGrade { grade } => {
+            s.grade_filter = if s.grade_filter == grade { "" } else { grade }
+            s.selected_pick_pos = 0u64
+            s.recompute_filtered()
+            s.maybe_request_selected_image(mut fx)
+        }
+        .SetCuratedFilter { text } => {
+            s.curated_filter = text
+            s.selected_pick_pos = 0u64
+            s.recompute_filtered()
+            s.maybe_request_selected_image(mut fx)
+        }
+        .SelectPick { index } => {
+            if index < s.filtered_indices.len() {
+                s.selected_pick_pos = index
+                s.maybe_request_selected_image(mut fx)
+            }
+        }
+        .NextItem => {
+            match s.tab {
+                .Curated => {
+                    if !s.filtered_indices.is_empty() && s.selected_pick_pos + 1u64 < s.filtered_indices.len() {
+                        s.selected_pick_pos += 1u64
+                        s.maybe_request_selected_image(mut fx)
+                    }
+                }
+                .Stacks => {
+                    if !s.stacks.is_empty() && s.selected_stack_idx + 1u64 < s.stacks.len() {
+                        s.selected_stack_idx += 1u64
+                    }
+                }
+                .Search => {
+                    if !s.search_offers.is_empty() && s.selected_offer_idx + 1u64 < s.search_offers.len() {
+                        s.selected_offer_idx += 1u64
+                        s.variants = []
+                        s.variant_product_id = ""
+                        s.maybe_request_selected_image(mut fx)
+                    }
+                }
+                .Orders => {}
+            }
+        }
+        .PrevItem => {
+            match s.tab {
+                .Curated => {
+                    if s.selected_pick_pos > 0u64 {
+                        s.selected_pick_pos -= 1u64
+                        s.maybe_request_selected_image(mut fx)
+                    }
+                }
+                .Stacks => {
+                    if s.selected_stack_idx > 0u64 {
+                        s.selected_stack_idx -= 1u64
+                    }
+                }
+                .Search => {
+                    if s.selected_offer_idx > 0u64 {
+                        s.selected_offer_idx -= 1u64
+                        s.variants = []
+                        s.variant_product_id = ""
+                        s.maybe_request_selected_image(mut fx)
+                    }
+                }
+                .Orders => {}
+            }
+        }
+        .SelectStack { index } => {
+            if index < s.stacks.len() {
+                s.selected_stack_idx = index
+            }
+        }
+        .JumpToPickSlug { slug } => {
+            s.tab = .Curated
+            s.category_idx = 0u64
+            s.grade_filter = ""
+            s.curated_filter = ""
+            s.recompute_filtered()
+            for pos in 0..s.filtered_indices.len() {
+                let idx = s.filtered_indices[pos]
+                if s.picks[idx].slug == slug {
+                    s.selected_pick_pos = pos
+                    break
+                }
+            }
+            s.maybe_request_selected_image(mut fx)
+        }
+        .SetSearchQuery { text } => {
+            s.search_query = text
+            s.search_like_id = ""
+            s.search_like_label = ""
+        }
+        .SetSearchMaxPrice { cents } => {
+            s.search_max_price_cents = cents
+            if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
+                s.loading_search = true
+                fx.push(AppEffect.FetchSearch {
+                    query: s.search_query.clone()
+                    like_id: s.search_like_id.clone()
+                    country: s.country.clone()
+                    currency: s.currency.clone()
+                    max_price_cents: s.search_max_price_cents
+                    animal_free: s.search_animal_free
+                    sort: s.search_sort
+                    cursor: ""
+                    append: false
+                })
+            }
+        }
+        .CycleCountry => {
+            if s.country == "US" { s.country = "CA"; s.currency = "CAD" }
+            else if s.country == "CA" { s.country = "GB"; s.currency = "GBP" }
+            else if s.country == "GB" { s.country = "DE"; s.currency = "EUR" }
+            else { s.country = "US"; s.currency = "USD" }
+            s.status_line = "Region set to ${s.country} (${s.currency})"
+        }
+        .ToggleAnimalFree => {
+            s.search_animal_free = !s.search_animal_free
+            if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
+                s.loading_search = true
+                fx.push(AppEffect.FetchSearch {
+                    query: s.search_query.clone()
+                    like_id: s.search_like_id.clone()
+                    country: s.country.clone()
+                    currency: s.currency.clone()
+                    max_price_cents: s.search_max_price_cents
+                    animal_free: s.search_animal_free
+                    sort: s.search_sort
+                    cursor: ""
+                    append: false
+                })
+            }
+        }
+        .CycleSearchSort => {
+            s.search_sort = match s.search_sort {
+                .Relevance => .PriceAsc
+                .PriceAsc => .PriceDesc
+                .PriceDesc => .Relevance
+            }
+            if !s.search_query.trim().is_empty() || !s.search_like_id.is_empty() {
+                s.loading_search = true
+                fx.push(AppEffect.FetchSearch {
+                    query: s.search_query.clone()
+                    like_id: s.search_like_id.clone()
+                    country: s.country.clone()
+                    currency: s.currency.clone()
+                    max_price_cents: s.search_max_price_cents
+                    animal_free: s.search_animal_free
+                    sort: s.search_sort
+                    cursor: ""
+                    append: false
+                })
+            }
+        }
+        .RunSearch => {
+            let q = s.search_query.trim()
+            if q.len() < 2u64 && s.search_like_id.is_empty() {
+                s.error_banner = "Type at least 2 characters to search Shopify Global Catalog"
+            } else {
+                s.error_banner = ""
+                s.tab = .Search
+                s.loading_search = true
+                s.status_line = "Searching Shopify Global Catalog..."
+                fx.push(AppEffect.FetchSearch {
+                    query: q
+                    like_id: s.search_like_id.clone()
+                    country: s.country.clone()
+                    currency: s.currency.clone()
+                    max_price_cents: s.search_max_price_cents
+                    animal_free: s.search_animal_free
+                    sort: s.search_sort
+                    cursor: ""
+                    append: false
+                })
+            }
+        }
+        .LoadMoreSearch => {
+            if !s.search_next_cursor.is_empty() && !s.loading_search {
+                s.loading_search = true
+                fx.push(AppEffect.FetchSearch {
+                    query: s.search_query.trim()
+                    like_id: s.search_like_id.clone()
+                    country: s.country.clone()
+                    currency: s.currency.clone()
+                    max_price_cents: s.search_max_price_cents
+                    animal_free: s.search_animal_free
+                    sort: s.search_sort
+                    cursor: s.search_next_cursor.clone()
+                    append: true
+                })
+            }
+        }
+        .FindSimilarSelected => {
+            let pid = ""
+            let label = ""
+            if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) {
+                    pid = s.picks[idx].shopify_product_id.clone()
+                    label = s.picks[idx].name.clone()
+                    if pid.is_empty() {
+                        s.search_query = "${s.picks[idx].brand} ${s.picks[idx].name}"
+                    }
+                }
+            } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                pid = s.search_offers[s.selected_offer_idx].shopify_product_id.clone()
+                label = s.search_offers[s.selected_offer_idx].title.clone()
+            }
+            if !pid.is_empty() || !s.search_query.is_empty() {
+                s.tab = .Search
+                s.search_like_id = pid.clone()
+                s.search_like_label = label
+                s.loading_search = true
+                s.status_line = "Finding similar Shopify products..."
+                fx.push(AppEffect.FetchSearch {
+                    query: if pid.is_empty() { s.search_query.clone() } else { "" }
+                    like_id: pid
+                    country: s.country.clone()
+                    currency: s.currency.clone()
+                    max_price_cents: s.search_max_price_cents
+                    animal_free: s.search_animal_free
+                    sort: s.search_sort
+                    cursor: ""
+                    append: false
+                })
+            }
+        }
+        .SelectSearchOffer { index } => {
+            if index < s.search_offers.len() {
+                s.selected_offer_idx = index
+                s.variants = []
+                s.variant_product_id = ""
+                s.selected_variant_idx = 0u64
+                s.maybe_request_selected_image(mut fx)
+            }
+        }
+        .LoadSelectedVariants => {
+            let pid = if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                s.search_offers[s.selected_offer_idx].shopify_product_id.clone()
+            } else if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) { s.picks[idx].shopify_product_id.clone() } else { "" }
+            } else {
+                ""
+            }
+            if !pid.is_empty() && !s.loading_variants {
+                s.loading_variants = true
+                s.variant_product_id = pid.clone()
+                s.status_line = "Loading live options via shop CLI..."
+                fx.push(AppEffect.FetchProductVariants { product_id: pid })
+            }
+        }
+        .SelectVariant { index } => {
+            if index < s.variants.len() {
+                s.selected_variant_idx = index
+                let v = s.variants[index]
+                if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                    s.search_offers[s.selected_offer_idx].shopify_variant_id = v.id.clone()
+                    s.search_offers[s.selected_offer_idx].variant_title = v.title.clone()
+                    if v.price_cents > 0u64 {
+                        s.search_offers[s.selected_offer_idx].price_cents = v.price_cents
+                        s.search_offers[s.selected_offer_idx].currency = v.currency.clone()
+                    }
+                    s.search_offers[s.selected_offer_idx].available = v.available
+                    if !v.url.is_empty() { s.search_offers[s.selected_offer_idx].product_url = v.url.clone() }
+                    if !v.checkout_url.is_empty() { s.search_offers[s.selected_offer_idx].checkout_url = v.checkout_url.clone() }
+                }
+            }
+        }
+        .OpenSelectedBuy => {
+            if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) {
+                    let p = s.picks[idx]
+                    let target = if !p.checkout_url.is_empty() { p.checkout_url.clone() } else { p.buy_url.clone() }
+                    if !target.is_empty() {
+                        fx.push(AppEffect.TrackClick { slug: p.slug.clone(), channel: p.buy_channel.clone(), surface: "omashop-curated" })
+                        fx.push(AppEffect.OpenBrowser { url: target })
+                        s.status_line = "Opened checkout for ${p.name}"
+                    }
+                }
+            } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                let off = s.search_offers[s.selected_offer_idx]
+                let target = if !off.checkout_url.is_empty() { off.checkout_url.clone() } else { off.product_url.clone() }
+                if !target.is_empty() {
+                    fx.push(AppEffect.OpenBrowser { url: target })
+                    s.status_line = "Opened checkout at ${off.merchant_name}"
+                }
+            }
+        }
+        .StartSelectedNativeCheckout => {
+            if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) {
+                    let p = s.picks[idx]
+                    // Direct affiliate picks route via /go/:slug to preserve partner commission
+                    if p.buy_channel == "affiliate" || p.shopify_variant_id.is_empty() {
+                        let target = if !p.checkout_url.is_empty() { p.checkout_url.clone() } else { p.buy_url.clone() }
+                        if !target.is_empty() {
+                            fx.push(AppEffect.TrackClick { slug: p.slug.clone(), channel: p.buy_channel.clone(), surface: "omashop-curated" })
+                            fx.push(AppEffect.OpenBrowser { url: target })
+                            s.status_line = "Opened partner checkout for ${p.name}"
+                        }
+                    } else {
+                        let host = omashop.model.extract_host(if !p.checkout_url.is_empty() { p.checkout_url } else { p.buy_url })
+                        if host.is_empty() {
+                            fx.push(AppEffect.OpenBrowser { url: p.buy_url.clone() })
+                        } else {
+                            s.overlay = .Checkout
+                            s.loading_checkout = true
+                            s.checkout_submitting = false
+                            s.checkout = .None
+                            s.selected_instrument_idx = 0u64
+                            fx.push(AppEffect.TrackClick { slug: p.slug.clone(), channel: p.buy_channel.clone(), surface: "omashop-shop-cli" })
+                            fx.push(AppEffect.CreateShopCheckout {
+                                shop_domain: host
+                                merchant_name: p.merchant_name.clone()
+                                variant_id: p.shopify_variant_id.clone()
+                                quantity: 1u64
+                                country: s.country.clone()
+                            })
+                        }
+                    }
+                }
+            } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                let off = s.search_offers[s.selected_offer_idx]
+                if off.merchant_domain.is_empty() || off.shopify_variant_id.is_empty() {
+                    let target = if !off.checkout_url.is_empty() { off.checkout_url.clone() } else { off.product_url.clone() }
+                    if !target.is_empty() { fx.push(AppEffect.OpenBrowser { url: target }) }
+                } else {
+                    s.overlay = .Checkout
+                    s.loading_checkout = true
+                    s.checkout_submitting = false
+                    s.checkout = .None
+                    s.selected_instrument_idx = 0u64
+                    fx.push(AppEffect.CreateShopCheckout {
+                        shop_domain: off.merchant_domain.clone()
+                        merchant_name: off.merchant_name.clone()
+                        variant_id: off.shopify_variant_id.clone()
+                        quantity: 1u64
+                        country: s.country.clone()
+                    })
+                }
+            }
+        }
+        .AddSelectedToBag => {
+            if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) {
+                    let p = s.picks[idx]
+                    if !p.shopify_variant_id.is_empty() {
+                        let host = omashop.model.extract_host(if !p.checkout_url.is_empty() { p.checkout_url } else { p.buy_url })
+                        add_bag_item(mut s, omashop.model.BagItem {
+                            merchant_domain: host
+                            merchant_name: p.merchant_name.clone()
+                            shopify_variant_id: p.shopify_variant_id.clone()
+                            title: p.name.clone()
+                            variant_title: p.brand.clone()
+                            price_cents: p.price_cents
+                            currency: p.currency.clone()
+                            quantity: 1u64
+                            fallback_url: if !p.checkout_url.is_empty() { p.checkout_url.clone() } else { p.buy_url.clone() }
+                        })
+                    } else {
+                        s.error_banner = "Direct partner pick: use Buy to open merchant checkout"
+                    }
+                }
+            } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                let off = s.search_offers[s.selected_offer_idx]
+                if !off.shopify_variant_id.is_empty() {
+                    add_bag_item(mut s, omashop.model.BagItem {
+                        merchant_domain: off.merchant_domain.clone()
+                        merchant_name: off.merchant_name.clone()
+                        shopify_variant_id: off.shopify_variant_id.clone()
+                        title: off.title.clone()
+                        variant_title: off.variant_title.clone()
+                        price_cents: off.price_cents
+                        currency: off.currency.clone()
+                        quantity: 1u64
+                        fallback_url: if !off.checkout_url.is_empty() { off.checkout_url.clone() } else { off.product_url.clone() }
+                    })
+                }
+            }
+        }
+        .CompareSelected => {
+            let query = ""
+            let title = ""
+            if s.tab == .Curated {
+                if s.selected_pick_index() is .Some(idx) {
+                    title = s.picks[idx].name.clone()
+                    query = "${s.picks[idx].brand} ${s.picks[idx].name}"
+                }
+            } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
+                title = s.search_offers[s.selected_offer_idx].title.clone()
+                query = title.clone()
+            }
+            if !query.is_empty() {
+                s.overlay = .Compare
+                s.compare_title = title
+                s.compare_offers = []
+                s.loading_compare = true
+                fx.push(AppEffect.FetchCompare { query, country: s.country.clone() })
+            }
+        }
+        .OpenOverlay { overlay } => {
+            s.overlay = overlay
+            if overlay == .Account && !s.loading_account {
+                s.loading_account = true
+                fx.push(AppEffect.FetchShopAccount)
+            }
+        }
+        .CloseOverlay => {
+            s.overlay = .None
+            s.error_banner = ""
+        }
+        .ToggleHelp => {
+            s.overlay = if s.overlay == .Help { .None } else { .Help }
+        }
+        .BagInc { index } => {
+            if index < s.bag.len() { s.bag[index].quantity += 1u64 }
+        }
+        .BagDec { index } => {
+            if index < s.bag.len() {
+                if s.bag[index].quantity > 1u64 {
+                    s.bag[index].quantity -= 1u64
+                } else {
+                    let next: Vec<omashop.model.BagItem> = []
+                    for i in 0..s.bag.len() {
+                        if i != index { next.push(s.bag[i].clone()) }
+                    }
+                    s.bag = next
+                }
+            }
+        }
+        .BagRemove { index } => {
+            if index < s.bag.len() {
+                let next: Vec<omashop.model.BagItem> = []
+                for i in 0..s.bag.len() {
+                    if i != index { next.push(s.bag[i].clone()) }
+                }
+                s.bag = next
+            }
+        }
+        .CheckoutMerchantBag { merchant_domain } => {
+            let group: Vec<omashop.model.BagItem> = []
+            let m_name = merchant_domain.clone()
+            for item in s.bag {
+                if item.merchant_domain == merchant_domain {
+                    m_name = item.merchant_name.clone()
+                    group.push(item.clone())
+                }
+            }
+            if !group.is_empty() {
+                s.overlay = .Checkout
+                s.loading_checkout = true
+                s.checkout_submitting = false
+                s.checkout = .None
+                s.selected_instrument_idx = 0u64
+                fx.push(AppEffect.CreateBagCheckout {
+                    shop_domain: merchant_domain
+                    merchant_name: m_name
+                    items: group
+                    country: s.country.clone()
+                })
+            }
+        }
+        .SelectPaymentInstrument { index } => {
+            s.selected_instrument_idx = index
+        }
+        .ConfirmCompleteCheckout => {
+            // Strict single-shot guard: never double-submit complete_checkout.
+            if s.checkout_submitting || s.loading_checkout {
+                return fx
+            }
+            if s.checkout is .Some(co) {
+                if co.status == "ready_for_complete" && s.selected_instrument_idx < co.instruments.len() {
+                    let inst = co.instruments[s.selected_instrument_idx]
+                    s.checkout_submitting = true
+                    s.status_line = "Completing order with ${co.merchant_name}..."
+                    fx.push(AppEffect.CompleteShopCheckout {
+                        shop_domain: co.shop_domain.clone()
+                        merchant_name: co.merchant_name.clone()
+                        checkout_id: co.checkout_id.clone()
+                        instrument_raw_json: inst.raw_json.clone()
+                    })
+                }
+            }
+        }
+        .OpenCheckoutContinueUrl => {
+            if s.checkout is .Some(co) {
+                if !co.continue_url.is_empty() {
+                    fx.push(AppEffect.OpenBrowser { url: co.continue_url.clone() })
+                    s.status_line = "Opened Shop checkout review in browser"
+                }
+            }
+        }
+        .RefreshAccount => {
+            if !s.loading_account {
+                s.loading_account = true
+                fx.push(AppEffect.FetchShopAccount)
+            }
+        }
+        .StartShopLogin => {
+            s.loading_account = true
+            s.status_line = "Starting Shop sign-in..."
+            fx.push(AppEffect.StartShopLogin)
+        }
+        .OpenLoginUrl => {
+            if s.login_pending is .Some(lp) {
+                if !lp.verification_url.is_empty() {
+                    fx.push(AppEffect.OpenBrowser { url: lp.verification_url.clone() })
+                    fx.push(AppEffect.WaitShopLogin)
+                    s.status_line = "Waiting for Shop browser approval..."
+                }
+            }
+        }
+        .LogoutShop => {
+            s.loading_account = true
+            fx.push(AppEffect.LogoutShop)
+        }
+        .SetOrdersQuery { text } => {
+            s.orders_query = text
+        }
+        .SetOrdersActivity { activity } => {
+            s.orders_activity = activity
+            if s.account.signed_in {
+                s.loading_orders = true
+                fx.push(AppEffect.FetchShopOrders { query: s.orders_query.clone(), activity: s.orders_activity.clone() })
+            }
+        }
+        .RefreshOrders => {
+            if s.account.signed_in && !s.loading_orders {
+                s.loading_orders = true
+                fx.push(AppEffect.FetchShopOrders { query: s.orders_query.clone(), activity: s.orders_activity.clone() })
+            } else if !s.account.signed_in {
+                s.overlay = .Account
+            }
+        }
+        .OpenOrderTracking { index } => {
+            if index < s.orders.len() {
+                let u = s.orders[index].tracking_url.clone()
+                if !u.is_empty() {
+                    fx.push(AppEffect.OpenBrowser { url: u })
+                    s.status_line = "Opened shipment tracking"
+                }
+            }
+        }
+        .RefreshCurated => {
+            if !s.loading_picks {
+                s.loading_picks = true
+                s.status_line = "Refreshing live prices from upgraded.living..."
+                fx.push(AppEffect.FetchPicks { country: s.country.clone() })
+            }
+        }
+    }
+    fx
+}

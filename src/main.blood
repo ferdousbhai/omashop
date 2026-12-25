@@ -1,0 +1,72 @@
+namespace omashop
+
+priv fn parse_tab_arg(s: str) -> omashop.state.Tab {
+    if s == "stacks" { .Stacks }
+    else if s == "search" { .Search }
+    else if s == "orders" { .Orders }
+    else { .Curated }
+}
+
+priv fn parse_overlay_arg(s: str) -> omashop.state.Overlay {
+    if s == "account" { .Account }
+    else if s == "bag" { .Bag }
+    else if s == "help" { .Help }
+    else { .None }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, omashop.net.RawNet } {
+        let args = std.os.args()
+        if !args.is_empty() {
+            let first = args[0u64]
+            if first == "picks" || first == "stacks" || first == "search" ||
+               first == "orders" || first == "account" || first == "skill" ||
+               first == "--help" || first == "-h" || first == "help" ||
+               first == "--version" || first == "-V" || first == "version" {
+                return omashop.cli.run_subcommand(args)
+            }
+        }
+
+        let slug = ""
+        let query = ""
+        let tab = omashop.state.Tab.Curated
+        let overlay = omashop.state.Overlay.None
+        let headless = false
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "open" && i + 1u64 < args.len() && !args[i + 1u64].starts_with("-") {
+                slug = args[i + 1u64].clone()
+                i += 2u64
+                continue
+            }
+            if a == "--headless-render" {
+                headless = true
+                i += 2u64
+                continue
+            }
+            if a == "--frames" {
+                i += 2u64
+                continue
+            }
+            if a == "--tab" && i + 1u64 < args.len() {
+                tab = parse_tab_arg(args[i + 1u64])
+                i += 2u64
+                continue
+            }
+            if a == "--overlay" && i + 1u64 < args.len() {
+                overlay = parse_overlay_arg(args[i + 1u64])
+                i += 2u64
+                continue
+            }
+            if a == "--query" && i + 1u64 < args.len() {
+                query = args[i + 1u64].clone()
+                i += 2u64
+                continue
+            }
+            i += 1u64
+        }
+
+        omashop.runner.run_gui(slug, tab, overlay, query, headless)
+    }
+}

@@ -1,0 +1,121 @@
+namespace omashop.shop
+
+// Clean argv builders and synchronous CLI runners for Shopify's `@shopify/shop` CLI (`shop`).
+// Never touches `shop spend-request` (agent-only browser card forms); focuses strictly on
+// native Shop account sign-in, order tracking, live variant resolution, carts, and checkout.
+
+pub fn argv_account() -> Vec<str> {
+    ["shop", "account", "--format", "json"]
+}
+
+pub fn argv_login_start() -> Vec<str> {
+    ["shop", "account", "login", "--wait", "0", "--device-name", "Omashop", "--format", "json"]
+}
+
+pub fn argv_login_wait() -> Vec<str> {
+    ["shop", "account", "login", "--wait", "90", "--device-name", "Omashop", "--format", "json"]
+}
+
+pub fn argv_logout() -> Vec<str> {
+    ["shop", "account", "logout", "--format", "json"]
+}
+
+pub fn argv_orders(query: str, activity: str, limit: u64) -> Vec<str> {
+    let args: Vec<str> = ["shop", "order", "search"]
+    if !query.trim().is_empty() {
+        args.push(query.trim())
+    }
+    if !activity.is_empty() {
+        args.push("--activity")
+        args.push(activity.clone())
+    }
+    args.push("--limit")
+    args.push("${limit}")
+    args.push("--format")
+    args.push("json")
+    args
+}
+
+pub fn argv_product_get(product_id: str) -> Vec<str> {
+    ["shop", "catalog", "get", product_id.clone(), "--format", "json"]
+}
+
+pub fn argv_checkout_create(shop_domain: str, variant_id: str, quantity: u64, country: str) -> Vec<str> {
+    let qty = if quantity == 0u64 { 1u64 } else { quantity }
+    let cc = if country.is_empty() { "US" } else { country.clone() }
+    [
+        "shop", "checkout", "create",
+        "--shop", shop_domain.clone(),
+        "--variant", variant_id.clone(),
+        "--quantity", "${qty}",
+        "--country", cc,
+        "--format", "json",
+    ]
+}
+
+/// Builds a multi-item `shop checkout create --arguments <json>` call for a single merchant's bag.
+pub fn argv_checkout_create_bag(shop_domain: str, items: Vec<omashop.model.BagItem>, country: str) -> Vec<str> {
+    let cc = if country.is_empty() { "US" } else { country }
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"shop\":")
+    b.push_str(omashop.model.json_quote(shop_domain))
+    b.push_str(",\"checkout\":{\"context\":{\"address_country\":")
+    b.push_str(omashop.model.json_quote(cc))
+    b.push_str("},\"line_items\":[")
+    let first = true
+    for it in items {
+        if !first { b.push_byte(44u8) }
+        first = false
+        b.push_str("{\"item\":{\"id\":")
+        b.push_str(omashop.model.json_quote(it.shopify_variant_id))
+        b.push_str("},\"quantity\":")
+        b.push_u64(if it.quantity == 0u64 { 1u64 } else { it.quantity })
+        b.push_byte(125u8)
+    }
+    b.push_str("]}}")
+    let payload = b.to_str() catch { _ => "{}" }
+    ["shop", "checkout", "create", "--arguments", payload, "--format", "json"]
+}
+
+/// Completes a `ready_for_complete` checkout with the exact user-confirmed payment instrument
+/// (injecting ONLY `"selected":true` at the root of the exact returned instrument object).
+pub fn argv_checkout_complete(shop_domain: str, checkout_id: str, instrument_raw_json: str) -> Vec<str> {
+    let trimmed = instrument_raw_json.trim()
+    let selected_obj = if trimmed.starts_with("{") && trimmed.len() >= 2u64 {
+        let inner = trimmed[1u64..trimmed.len()].clone()
+        "{\"selected\":true,${inner}"
+    } else {
+        trimmed
+    }
+    let payload = "{\"shop\":${omashop.model.json_quote(shop_domain)},\"id\":${omashop.model.json_quote(checkout_id)},\"checkout\":{\"payment\":{\"instruments\":[${selected_obj}]}}}"
+    ["shop", "checkout", "complete", "--arguments", payload, "--format", "json"]
+}
+
+/// Runs a `shop` CLI command synchronously (used by headless CLI subcommands).
+pub fn run_sync(args: Vec<str>, timeout_ms: u64) -> Result<Vec<u8>, str> needs { std.sys.Process } {
+    if args.is_empty() { return .Err("empty command") }
+    let prog = args[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() {
+        rest.push(args[i].clone())
+    }
+    let cmd = std.sys.Command {
+        program: prog
+        args: rest
+        cwd: ""
+        env: .None
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: timeout_ms * 1_000_000u64
+        raw_win_args: .None
+    }
+    let out = std.sys.run_bytes(cmd, 4u64 * 1024u64 * 1024u64) catch { e => return .Err("shop CLI not found or failed to run (${e})") }
+    if out.timed_out {
+        return .Err("shop CLI timed out")
+    }
+    if !out.stdout.is_empty() {
+        return .Ok(out.stdout)
+    }
+    let err_txt = std.text.from_utf8_slice(out.stderr) catch { _ => "shop CLI failed" }
+    .Err(err_txt)
+}

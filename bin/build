@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.blood/bin:$PATH"
+"$ROOT/bin/setup-wgpu"
+cd "$ROOT"
+mkdir -p build
+blood check omashop
+blood build omashop.main -o build/omashop

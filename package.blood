@@ -1,0 +1,19 @@
+Package {
+    name: "omashop"
+    entry: "omashop.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["omashop_*"]
+        linux: Link {
+            c_sources: ["csrc/omashop_ffi.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["curl"]
+            ld_flags: ["-pthread"]
+        }
+    } }
+}

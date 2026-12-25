@@ -1,0 +1,37 @@
+# omashop: agent notes
+
+Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulkan (`pkg/ui` + `wgpu-native` v29), powered by the `upgraded.living` API and Shopify's official `@shopify/shop` CLI (`shop`).
+
+- Repo-local Blood language skill lives at `.agents/skills/blood/SKILL.md`.
+- User-facing Omashop skill lives at `docs/skills/omashop/SKILL.md` (also embedded in `src/cli.blood` for `omashop skill install`).
+
+## Architecture & Security Boundaries
+
+1. **Monetization & Attribution First**:
+   - Curated animal-free picks, stacks, comparisons, and global Shopify Catalog searches route through `https://upgraded.living/api/v1/*` (`picks`, `stacks`, `search`, `compare`, `click`).
+   - All Shopify OAuth credentials (`SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `SHOPIFY_CATALOG_ID`) stay strictly server-side on `upgraded.living`. Never embed secrets in `omashop`.
+   - Preserve verbatim Shopify `checkoutUrl` / `buyUrl` links and direct affiliate `/go/:slug` links without masking.
+   - Local disk cache (`~/.cache/omashop/`) enforces `OFFER_TTL_SECS <= 480` and never caches global search results, commissions, or placement fields.
+
+2. **Audited TLS Only (Never `pkg/tls`)**:
+   - Blood's `pkg/tls` / `pkg/http/tls` are unaudited pre-alpha. All HTTPS traffic (`upgraded.living` API and `cdn.shopify.com` thumbnails) runs through `csrc/omashop_ffi.c` linking Arch's audited system `libcurl.so.4`.
+   - Background HTTP, image downloads, and `shop` CLI subprocesses run on a 2-thread pthread pool waking `ui.app.Runner` via `eventfd` (`r.sh.fd`) so the Vulkan GUI thread never blocks or polls.
+
+3. **Native Shop CLI Integration (`src/shop_cli.blood`)**:
+   - Uses `@shopify/shop` (`shop`) for buyer-owned actions: `account` / `account login` / `account logout`, `order search`, `catalog get` (live variant/size/color options), per-merchant bags, and `checkout create` / `complete`.
+   - Never uses `shop spend-request` (browser-agent card forms).
+   - Never auto-completes checkout or retries `complete_checkout`; requires explicit user confirmation of exact returned payment instrument JSON (`selected: true` only) and always surfaces `continue_url`.
+
+4. **Vendored `pkg/ui` Upstream Patches (`vendor/ui/`)**:
+   - `vendor/ui/linux/ui_linux.h`: applies the Clang `#pragma comment(lib, ...)` fix for open upstream Blood issue **#229** (`-fno-gnu-inline-asm` breaking `UI_LINUX_DEP_LIB` on external `.Blood` deps).
+   - `vendor/ui/linux/wgpu_linux.c`: sets `WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter` in `acquire_instance()` for open upstream Blood issue **#2324** so Apple M1 Max Asahi Linux (`Borealis` / `Honeykrisp`, `conformanceVersion = 0.0.0.0`) exposes Vulkan adapters.
+   - Drop `vendor/ui*` and switch back to `source: .Blood` once upstream Blood ships fixes for #229, #2324, and #180.
+
+## Commands
+
+```sh
+bin/test                                      # Blood unit tests (offline)
+bin/build                                     # setup wgpu-native, blood check, build/omashop
+bin/run --headless-render out.png --frames 2  # offscreen Vulkan render check
+bin/run picks --json                          # headless CLI
+```

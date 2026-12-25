@@ -1,0 +1,52 @@
+# Maintainer: Ferdous <ferdous@upgraded.living>
+pkgname=omashop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native Omarchy Shop app written in Blood + Vulkan, powered by upgraded.living and Shopify Catalog'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ferdousbhai/omashop'
+license=('MIT')
+depends=(
+  'curl'
+  'wayland'
+  'libxkbcommon'
+  'libxcb'
+  'freetype2'
+  'harfbuzz'
+  'fontconfig'
+  'xdg-utils'
+  'nodejs'
+  'npm'
+)
+makedepends=('clang' 'unzip')
+optdepends=('shopify-shop-cli: native Shop account, orders, and Shop Pay checkout (or npm i -g @shopify/shop)')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  ./bin/build
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  ./bin/test
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 build/omashop "$pkgdir/usr/lib/omashop/omashop"
+  install -Dm755 vendor/ui/vendor/lib/libwgpu_native.so "$pkgdir/usr/lib/omashop/libwgpu_native.so"
+
+  install -d "$pkgdir/usr/bin"
+  cat > "$pkgdir/usr/bin/omashop" <<'EOF'
+#!/usr/bin/env bash
+export LD_LIBRARY_PATH="/usr/lib/omashop${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /usr/lib/omashop/omashop "$@"
+EOF
+  chmod 755 "$pkgdir/usr/bin/omashop"
+
+  install -Dm644 share/omashop.desktop "$pkgdir/usr/share/applications/omashop.desktop"
+  install -Dm644 share/omashop.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/omashop.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,6 @@
+build/
+.blood/
+vendor/ui/vendor/
+*.png
+
+!docs/screenshot.png

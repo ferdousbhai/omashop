@@ -1,0 +1,268 @@
+namespace omashop.theme
+
+/// Omarchy live color palette parsed from `~/.local/state/omarchy/current/theme/colors.toml`,
+/// paired with Hyprland window corner rounding (`decoration:rounding`).
+@derive(Copy)
+pub struct Palette {
+    pub light: bool
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub border: ui.Color
+    pub fg: ui.Color
+    pub fg_bright: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub accent_fg: ui.Color
+    pub selection: ui.Color
+    pub green: ui.Color
+    pub yellow: ui.Color
+    pub red: ui.Color
+    pub cyan: ui.Color
+    pub radius: f32
+}
+
+pub fn Palette.default_dark() -> Palette {
+    Palette {
+        light: false
+        bg: ui.Color.from_rgb(0x1a1b26u32, 1.0)
+        surface: ui.Color.from_rgb(0x13141cu32, 1.0)
+        surface_alt: ui.Color.from_rgb(0x24283bu32, 1.0)
+        border: ui.Color.from_rgb(0x323854u32, 1.0)
+        fg: ui.Color.from_rgb(0xa9b1d6u32, 1.0)
+        fg_bright: ui.Color.from_rgb(0xc0caf5u32, 1.0)
+        muted: ui.Color.from_rgb(0x565f89u32, 1.0)
+        accent: ui.Color.from_rgb(0x7aa2f7u32, 1.0)
+        accent_fg: ui.Color.from_rgb(0x0e0e14u32, 1.0)
+        selection: ui.Color.from_rgb(0x292e42u32, 1.0)
+        green: ui.Color.from_rgb(0x9ece6au32, 1.0)
+        yellow: ui.Color.from_rgb(0xe0af68u32, 1.0)
+        red: ui.Color.from_rgb(0xf7768eu32, 1.0)
+        cyan: ui.Color.from_rgb(0x449dabu32, 1.0)
+        radius: 0.0
+    }
+}
+
+pub fn Palette.kit_theme(p: Palette) -> ui.tokens.Theme {
+    if p.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+}
+
+pub fn Palette.small_radius(p: Palette) -> f32 {
+    if p.radius > 4.0 { 4.0 } else { p.radius }
+}
+
+priv fn hex_nibble(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 { return .Some((b - 48u8).to_u32()) }
+    if b >= 97u8 && b <= 102u8 { return .Some((b - 97u8 + 10u8).to_u32()) }
+    if b >= 65u8 && b <= 70u8 { return .Some((b - 65u8 + 10u8).to_u32()) }
+    .None
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` (optionally quoted or followed by a trailing `# comment`).
+pub fn parse_hex_rgb(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    // Strip quotes if present
+    let start: u64 = 0u64
+    let end = s.len()
+    if end >= 2u64 && (s.byte(0u64) == 34u8 || s.byte(0u64) == 39u8) {
+        let q = s.byte(0u64)
+        start = 1u64
+        let i: u64 = 1u64
+        while i < s.len() {
+            if s.byte(i) == q {
+                end = i
+                break
+            }
+            i += 1u64
+        }
+    } else {
+        // Bare value: strip trailing whitespace or `# comment` after the leading `#`
+        let i: u64 = 0u64
+        while i < s.len() {
+            let b = s.byte(i)
+            if i > 0u64 && (b == 32u8 || b == 9u8 || b == 35u8) {
+                end = i
+                break
+            }
+            i += 1u64
+        }
+    }
+    if start < end && s.byte(start) == 35u8 {
+        start += 1u64
+    }
+    if end - start != 6u64 {
+        return .None
+    }
+    let acc: u32 = 0u32
+    for idx in 0..6u64 {
+        let .Some(n) = hex_nibble(s.byte(start + idx)) else { return .None }
+        acc = (acc << 4u32) | n
+    }
+    .Some(acc)
+}
+
+priv fn is_light_rgb(rgb: u32) -> bool {
+    let r = ((rgb >> 16u32) & 0xffu32).to_f32()
+    let g = ((rgb >> 8u32) & 0xffu32).to_f32()
+    let b = (rgb & 0xffu32).to_f32()
+    let lum = 0.299 * r + 0.587 * g + 0.114 * b
+    lum > 145.0
+}
+
+priv fn strip_toml_str(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 2u64 && (s.byte(0u64) == 34u8 || s.byte(0u64) == 39u8) {
+        let q = s.byte(0u64)
+        let i: u64 = 1u64
+        while i < s.len() {
+            if s.byte(i) == q {
+                return s[1u64..i].clone()
+            }
+            i += 1u64
+        }
+    }
+    s
+}
+
+/// Parses an Omarchy `colors.toml` document into a ready-to-use `Palette`.
+pub fn parse_colors_toml(text: str, radius: f32) -> Palette {
+    let p = Palette.default_dark()
+    p.radius = if radius >= 0.0 { radius } else { 0.0 }
+    let bg_rgb: u32 = 0x1a1b26u32
+    let accent_rgb: u32 = 0x7aa2f7u32
+    let has_mode = false
+    let has_surface = false
+    let has_surface_alt = false
+    let has_fg_bright = false
+    let has_muted = false
+
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("[") {
+            continue
+        }
+        let eq = trimmed.find("=") catch { _ => continue }
+        let key = trimmed[0u64..eq].trim()
+        let val = trimmed[(eq + 1u64)..trimmed.len()].trim()
+        if key == "mode" {
+            let m = strip_toml_str(val)
+            p.light = m == "light"
+            has_mode = true
+            continue
+        }
+        let .Some(rgb) = parse_hex_rgb(val) else { continue }
+        let c = ui.Color.from_rgb(rgb, 1.0)
+        if key == "background" {
+            p.bg = c
+            bg_rgb = rgb
+        } else if key == "dark_background" || key == "darker_background" {
+            if !has_surface || key == "dark_background" {
+                p.surface = c
+                has_surface = true
+            }
+        } else if key == "lighter_background" {
+            p.surface_alt = c
+            has_surface_alt = true
+        } else if key == "foreground" {
+            p.fg = c
+        } else if key == "bright_foreground" || key == "light_foreground" {
+            if !has_fg_bright || key == "bright_foreground" {
+                p.fg_bright = c
+                has_fg_bright = true
+            }
+        } else if key == "dark_foreground" || key == "muted" {
+            if !has_muted || key == "dark_foreground" {
+                p.muted = c
+                has_muted = true
+            }
+            if key == "muted" {
+                p.border = c
+            }
+        } else if key == "accent" {
+            p.accent = c
+            accent_rgb = rgb
+        } else if key == "selection" {
+            p.selection = c
+        } else if key == "green" {
+            p.green = c
+        } else if key == "yellow" {
+            p.yellow = c
+        } else if key == "red" {
+            p.red = c
+        } else if key == "cyan" {
+            p.cyan = c
+        }
+    }
+
+    if !has_mode {
+        p.light = is_light_rgb(bg_rgb)
+    }
+    if !has_surface {
+        p.surface = if p.light {
+            ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(0x000000u32, 1.0), 0.04)
+        } else {
+            ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(0x000000u32, 1.0), 0.22)
+        }
+    }
+    if !has_surface_alt {
+        p.surface_alt = if p.light {
+            ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(0x000000u32, 1.0), 0.08)
+        } else {
+            ui.Color.mix_srgb(p.bg, ui.Color.from_rgb(0xffffffu32, 1.0), 0.06)
+        }
+    }
+    if !has_fg_bright {
+        p.fg_bright = p.fg
+    }
+    p.border = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.16 } else { 0.18 })
+    p.accent_fg = if is_light_rgb(accent_rgb) {
+        ui.Color.from_rgb(0x111218u32, 1.0)
+    } else {
+        ui.Color.from_rgb(0xf8f9fcu32, 1.0)
+    }
+    p
+}
+
+/// Reads the live Omarchy palette and Hyprland corner rounding from the host environment.
+pub fn load_live() -> Palette needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let radius = read_hyprland_rounding()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() {
+        let p = Palette.default_dark()
+        p.radius = radius
+        return p
+    }
+    let override_path = std.sys.Env.var("OMASHOP_COLORS_TOML") ?? ""
+    let path = if !override_path.is_empty() {
+        override_path
+    } else {
+        "${home}/.local/state/omarchy/current/theme/colors.toml"
+    }
+    let text = std.sys.Fs.read_text(path) catch { _ => "" }
+    if text.is_empty() {
+        let p = Palette.default_dark()
+        p.radius = radius
+        return p
+    }
+    parse_colors_toml(text, radius)
+}
+
+priv fn read_hyprland_rounding() -> f32 needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "hyprctl"
+        args: ["-j", "getoption", "decoration:rounding"]
+        cwd: ""
+        env: .None
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Null
+        timeout_ns: 800_000_000u64
+        raw_win_args: .None
+    }
+    let out = std.sys.run_bytes(cmd, 4096u64) catch { _ => return 0.0 }
+    if out.timed_out || out.stdout.is_empty() {
+        return 0.0
+    }
+    let c = std.json.Cursor.new(out.stdout)
+    let r = c.i64_or("int", 0i64) catch { _ => 0i64 }
+    if r < 0i64 { 0.0 } else if r > 16i64 { 16.0 } else { r.to_f32() }
+}

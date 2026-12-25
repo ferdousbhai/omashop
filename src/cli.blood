@@ -1,0 +1,242 @@
+namespace omashop.cli
+
+pub const VERSION: str = "0.1.0"
+
+pub const BUNDLED_SKILL: str = """
+---
+name: omashop
+description: Native Omarchy shopping app and CLI showcasing curated 100% animal-free picks from upgraded.living plus live Shopify Global Catalog search and native Shop checkout/orders via the shop CLI.
+---
+
+# Omashop
+
+Use `omashop` for curated animal-free picks, stacks, global Shopify catalog search, and launching the Omashop desktop window.
+
+## Commands
+
+- `omashop` or `omashop open [slug]` — launch the native Vulkan/Wayland Omashop window (optionally focused on a curated pick).
+- `omashop picks [--category <cat>] [--grade A|B|C] [--q <query>] [--json]` — list curated animal-free picks with live prices.
+- `omashop stacks [--json]` — list curated multi-item protocols with savings totals.
+- `omashop search <query> [--max-price <cents>] [--country US] [--all] [--json]` — live search across Shopify Global Catalog via upgraded.living (animal-free filter enabled by default; pass `--all` to disable).
+- `omashop orders [--activity active|past|all] [--json]` — list Shop-tracked orders via the official `shop` CLI.
+- `omashop account [--json]` — inspect Shop account sign-in status and saved addresses.
+- `omashop skill install` — install this skill into `~/.agents/skills/omashop/SKILL.md`.
+
+## Safety & Attribution
+
+- Curated picks and global searches route through `upgraded.living/api/v1/*` so Shopify Global Catalog attribution and partner commissions remain intact.
+- Never complete a purchase without explicit user confirmation of merchant, items, quantities, total, and payment instrument.
+"""
+
+priv fn print_out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(std.bytes.of_str(s)) catch { _ => {} }
+}
+
+priv fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for a in args {
+        if a == flag { return true }
+    }
+    false
+}
+
+priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+pub fn print_help() needs { std.sys.Stdio } {
+    print_out("""
+omashop ${VERSION} — Native Omarchy Shop app (Pure Blood + Vulkan + Shopify Catalog)
+
+Usage:
+  omashop [open [slug]]                   Launch native desktop window
+  omashop picks [--category C] [--grade G] [--q Q] [--json]
+  omashop stacks [--json]
+  omashop search <query> [--max-price CENTS] [--country US] [--all] [--json]
+  omashop orders [--activity active|past|all] [--json]
+  omashop account [--json]
+  omashop skill install                   Install agent skill to ~/.agents/skills/omashop/
+  omashop --version | --help
+
+Headless visual QA:
+  omashop --headless-render <out.png> [--frames 2] [--tab curated|stacks|search|orders] [--overlay help|bag|account]
+""")
+}
+
+pub fn run_subcommand(args: Vec<str>) -> u8 needs {
+    omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio
+} {
+    let cmd = args[0u64]
+    let api_base = std.sys.Env.var("OMASHOP_API_BASE") ?? omashop.state.DEFAULT_API_BASE
+    let json_mode = has_flag(args, "--json")
+
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        print_help()
+        return 0u8
+    }
+    if cmd == "--version" || cmd == "-V" || cmd == "version" {
+        print_out("omashop ${VERSION}\n")
+        return 0u8
+    }
+    if cmd == "skill" {
+        if args.len() >= 2u64 && args[1u64] == "install" {
+            let home = std.sys.Env.var("HOME") ?? ""
+            if home.is_empty() {
+                std.sys.Stdio.eprintln("omashop: HOME not set")
+                return 1u8
+            }
+            let dir = "${home}/.agents/skills/omashop"
+            std.sys.Fs.make_dir_all(dir) catch { e => { std.sys.Stdio.eprintln("omashop: ${e}"); return 1u8 } }
+            std.sys.write_text("${dir}/SKILL.md", BUNDLED_SKILL) catch { e => { std.sys.Stdio.eprintln("omashop: ${e}"); return 1u8 } }
+            print_out("Installed ${dir}/SKILL.md\n")
+            return 0u8
+        }
+        print_out(BUNDLED_SKILL)
+        return 0u8
+    }
+    if cmd == "picks" {
+        let cat = flag_value(args, "--category") ?? ""
+        let grade = flag_value(args, "--grade") ?? ""
+        let q = flag_value(args, "--q") ?? ""
+        let country = flag_value(args, "--country") ?? "US"
+        let url = "${api_base}/api/v1/picks?country=${omashop.model.url_encode(country)}&via=omashop-cli"
+        if !cat.is_empty() { url.push("&category=${omashop.model.url_encode(cat)}") }
+        if !grade.is_empty() { url.push("&grade=${omashop.model.url_encode(grade)}") }
+        if !q.is_empty() { url.push("&q=${omashop.model.url_encode(q)}") }
+        let resp = omashop.net.get_sync(url, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+        if resp.status != 200i64 {
+            std.sys.Stdio.eprintln("omashop: HTTP ${resp.status}")
+            return 1u8
+        }
+        if json_mode {
+            std.sys.Stdio.write_out(resp.body) catch { _ => {} }
+            print_out("\n")
+            return 0u8
+        }
+        let picks = omashop.model.parse_picks_json(resp.body)
+        for p in picks {
+            print_out("[${p.evidence_grade}] ${p.name} (${p.brand})  ${p.price_formatted}  ${p.unit_cost_label}\n")
+        }
+        return 0u8
+    }
+    if cmd == "stacks" {
+        let country = flag_value(args, "--country") ?? "US"
+        let url = "${api_base}/api/v1/stacks?country=${omashop.model.url_encode(country)}&via=omashop-cli"
+        let resp = omashop.net.get_sync(url, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+        if resp.status != 200i64 {
+            std.sys.Stdio.eprintln("omashop: HTTP ${resp.status}")
+            return 1u8
+        }
+        if json_mode {
+            std.sys.Stdio.write_out(resp.body) catch { _ => {} }
+            print_out("\n")
+            return 0u8
+        }
+        let stacks = omashop.model.parse_stacks_json(resp.body)
+        for st in stacks {
+            print_out("${st.name}  ${st.total_formatted}  (${st.pick_slugs.len()} picks)\n")
+        }
+        return 0u8
+    }
+    if cmd == "search" {
+        let q = ""
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--max-price" || a == "--country" || a == "--currency" {
+                i += 2u64
+                continue
+            }
+            if a.starts_with("--") {
+                i += 1u64
+                continue
+            }
+            if !q.is_empty() { q.push(" ") }
+            q.push(a)
+            i += 1u64
+        }
+        if q.len() < 2u64 {
+            std.sys.Stdio.eprintln("omashop search: provide a query (at least 2 chars)")
+            return 1u8
+        }
+        let country = flag_value(args, "--country") ?? "US"
+        let max_p = flag_value(args, "--max-price") ?? ""
+        let animal_free = !has_flag(args, "--all")
+        let url = "${api_base}/api/v1/search?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=12"
+        if animal_free { url.push("&animalFree=1") }
+        if !max_p.is_empty() { url.push("&maxPrice=${omashop.model.url_encode(max_p)}") }
+        let resp = omashop.net.get_sync(url, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+        if resp.status == 404i64 {
+            let fb = "${api_base}/api/v1/compare?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=10"
+            resp = omashop.net.get_sync(fb, 15000u64) catch { e => { std.sys.Stdio.eprintln("omashop: ${e.message}"); return 1u8 } }
+        }
+        if resp.status != 200i64 {
+            std.sys.Stdio.eprintln("omashop search: HTTP ${resp.status}")
+            return 1u8
+        }
+        if json_mode {
+            std.sys.Stdio.write_out(resp.body) catch { _ => {} }
+            print_out("\n")
+            return 0u8
+        }
+        let sr = omashop.model.parse_search_json(resp.body)
+        for off in sr.offers {
+            let pr = omashop.model.format_money(off.price_cents, off.currency)
+            print_out("${pr}  ${off.title}  (${off.merchant_name})\n  ${off.product_url}\n")
+        }
+        return 0u8
+    }
+    if cmd == "account" {
+        match omashop.shop.run_sync(omashop.shop.argv_account(), 15000u64) {
+            .Ok(bytes) => {
+                if json_mode {
+                    std.sys.Stdio.write_out(bytes) catch { _ => {} }
+                    print_out("\n")
+                    return 0u8
+                }
+                let acc = omashop.model.parse_shop_account_json(bytes)
+                if acc.signed_in {
+                    print_out("Shop signed in: ${acc.name} (${acc.email}), ${acc.addresses.len()} saved address(es)\n")
+                    return 0u8
+                }
+                print_out("Shop not signed in: ${acc.error_message}\nRun `shop account login` or open Omashop to connect.\n")
+                return 0u8
+            }
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("omashop account: ${msg}")
+                return 1u8
+            }
+        }
+    }
+    if cmd == "orders" {
+        let activity = flag_value(args, "--activity") ?? "all"
+        match omashop.shop.run_sync(omashop.shop.argv_orders("", activity, 20u64), 20000u64) {
+            .Ok(bytes) => {
+                if json_mode {
+                    std.sys.Stdio.write_out(bytes) catch { _ => {} }
+                    print_out("\n")
+                    return 0u8
+                }
+                let orders = omashop.model.parse_shop_orders_json(bytes)
+                if orders.is_empty() {
+                    print_out("No Shop orders found (or sign in via `shop account login`).\n")
+                    return 0u8
+                }
+                for ord in orders {
+                    print_out("${ord.order_number}  ${ord.merchant_name}  [${ord.status}]  ${ord.total_formatted}  ${ord.items_summary}\n")
+                }
+                return 0u8
+            }
+            .Err(msg) => {
+                std.sys.Stdio.eprintln("omashop orders: ${msg}")
+                return 1u8
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("omashop: unknown command '${cmd}' (try `omashop --help`)")
+    1u8
+}

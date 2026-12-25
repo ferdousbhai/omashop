@@ -1,0 +1,837 @@
+namespace omashop.model
+
+/// Curated animal-free product pick from `upgraded.living/api/v1/picks`.
+pub struct Pick {
+    pub slug: str
+    pub category: str
+    pub category_label: str
+    pub slot: str
+    pub name: str
+    pub brand: str
+    pub evidence_grade: str
+    pub unit_cost_label: str
+    pub overpriced_trap: str
+    pub value_note: str
+    pub price_cents: u64
+    pub price_formatted: str
+    pub list_price_formatted: str
+    pub currency: str
+    pub available: bool
+    pub has_live_price: bool
+    pub merchant_name: str
+    pub buy_channel: str
+    pub buy_url: str
+    pub checkout_url: str
+    pub is_direct_shopify: bool
+    pub detail_url: str
+    pub verdict: str
+    pub evidence: str
+    pub why_not_others: str
+    pub certifications: Vec<str>
+    pub specs_keys: Vec<str>
+    pub specs_vals: Vec<str>
+    pub shopify_product_id: str
+    pub shopify_variant_id: str
+    pub shipping_summary: str
+    pub rating_value: f64
+    pub rating_count: u64
+    pub image_url: str
+    pub verified_at: str
+}
+
+/// Curated stack from `upgraded.living/api/v1/stacks`.
+pub struct Stack {
+    pub slug: str
+    pub name: str
+    pub short_name: str
+    pub summary: str
+    pub comparable_label: str
+    pub total_cents: u64
+    pub total_formatted: str
+    pub comparable_formatted: str
+    pub savings_formatted: str
+    pub pick_slugs: Vec<str>
+    pub pick_names: Vec<str>
+}
+
+/// Live offer from Shopify Global Catalog (`upgraded.living/api/v1/search` or `/compare`).
+pub struct SearchOffer {
+    pub shopify_product_id: str
+    pub shopify_variant_id: str
+    pub title: str
+    pub variant_title: str
+    pub price_cents: u64
+    pub list_price_cents: u64
+    pub currency: str
+    pub available: bool
+    pub merchant_name: str
+    pub merchant_domain: str
+    pub product_url: str
+    pub checkout_url: str
+    pub image_url: str
+    pub rating_value: f64
+    pub rating_count: u64
+    pub shipping_summary: str
+    pub promoted: bool
+}
+
+pub struct SearchResult {
+    pub offers: Vec<SearchOffer>
+    pub next_cursor: str
+    pub messages: Vec<str>
+}
+
+/// Live variant option returned by `shop catalog get <id>`.
+pub struct VariantChoice {
+    pub id: str
+    pub title: str
+    pub price_cents: u64
+    pub currency: str
+    pub available: bool
+    pub url: str
+    pub checkout_url: str
+    pub merchant_domain: str
+    pub merchant_name: str
+}
+
+/// Per-merchant shopping bag entry.
+pub struct BagItem {
+    pub merchant_domain: str
+    pub merchant_name: str
+    pub shopify_variant_id: str
+    pub title: str
+    pub variant_title: str
+    pub price_cents: u64
+    pub currency: str
+    pub quantity: u64
+    pub fallback_url: str
+}
+
+pub struct ShopAddress {
+    pub id: str
+    pub label: str
+    pub country: str
+    pub raw_json: str
+}
+
+pub struct ShopAccount {
+    pub signed_in: bool
+    pub email: str
+    pub name: str
+    pub preferred_address_id: str
+    pub addresses: Vec<ShopAddress>
+    pub error_message: str
+}
+
+pub struct ShopLoginPending {
+    pub verification_url: str
+    pub user_code: str
+    pub signed_in: bool
+    pub message: str
+}
+
+pub struct ShopOrder {
+    pub id: str
+    pub order_number: str
+    pub merchant_name: str
+    pub status: str
+    pub total_formatted: str
+    pub created_at: str
+    pub items_summary: str
+    pub tracking_url: str
+    pub active: bool
+}
+
+pub struct PaymentInstrument {
+    pub id: str
+    pub label: str
+    pub raw_json: str
+}
+
+pub struct CheckoutSession {
+    pub checkout_id: str
+    pub shop_domain: str
+    pub merchant_name: str
+    pub status: str
+    pub total_formatted: str
+    pub subtotal_formatted: str
+    pub shipping_formatted: str
+    pub tax_formatted: str
+    pub continue_url: str
+    pub messages: Vec<str>
+    pub instruments: Vec<PaymentInstrument>
+    pub raw_checkout_json: str
+    pub order_id: str
+    pub error_message: str
+}
+
+/// Formats minor currency units (cents) as a compact human price string.
+pub fn format_money(cents: u64, currency: str) -> str {
+    let whole = cents / 100u64
+    let frac = cents % 100u64
+    let sym = if currency == "USD" || currency.is_empty() {
+        "$"
+    } else if currency == "EUR" {
+        "EUR "
+    } else if currency == "GBP" {
+        "GBP "
+    } else if currency == "CAD" {
+        "CA$"
+    } else {
+        "${currency} "
+    }
+    if frac == 0u64 {
+        "${sym}${whole}"
+    } else if frac < 10u64 {
+        "${sym}${whole}.0${frac}"
+    } else {
+        "${sym}${whole}.${frac}"
+    }
+}
+
+/// Extracts hostname from an https/http URL (e.g. `https://store.example.com/p/1` -> `store.example.com`).
+pub fn extract_host(url: str) -> str {
+    let rest = if url.starts_with("https://") {
+        url[8u64..url.len()].clone()
+    } else if url.starts_with("http://") {
+        url[7u64..url.len()].clone()
+    } else {
+        return ""
+    }
+    let end = rest.len()
+    let i: u64 = 0u64
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 47u8 || b == 63u8 || b == 58u8 {
+            end = i
+            break
+        }
+        i += 1u64
+    }
+    rest[0u64..end].clone()
+}
+
+/// Percent-encodes query parameter values for URLs.
+pub fn url_encode(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let hex = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let safe = (c >= 65u8 && c <= 90u8) ||
+            (c >= 97u8 && c <= 122u8) ||
+            (c >= 48u8 && c <= 57u8) ||
+            c == 45u8 || c == 95u8 || c == 46u8 || c == 126u8
+        if safe {
+            b.push_byte(c)
+        } else if c == 32u8 {
+            b.push_str("%20")
+        } else {
+            b.push_byte(37u8)
+            b.push_byte(hex.byte(((c >> 4u8) & 0x0fu8).to_u64()))
+            b.push_byte(hex.byte((c & 0x0fu8).to_u64()))
+        }
+    }
+    b.to_str() catch { _ => "" }
+}
+
+/// Escapes a string as a quoted JSON string literal.
+pub fn json_quote(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(34u8)
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 {
+            b.push_str("\\\"")
+        } else if c == 92u8 {
+            b.push_str("\\\\")
+        } else if c == 10u8 {
+            b.push_str("\\n")
+        } else if c == 13u8 {
+            b.push_str("\\r")
+        } else if c == 9u8 {
+            b.push_str("\\t")
+        } else if c < 32u8 {
+            b.push_byte(32u8)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.push_byte(34u8)
+    b.to_str() catch { _ => "\"\"" }
+}
+
+/// ASCII case-insensitive substring check for instant local filtering.
+pub fn contains_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let h = to_lower_ascii(haystack)
+    let n = to_lower_ascii(needle)
+    h.contains(n)
+}
+
+pub fn to_lower_ascii(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65u8 && c <= 90u8 {
+            b.push_byte(c + 32u8)
+        } else {
+            b.push_byte(c)
+        }
+    }
+    b.to_str() catch { _ => s.clone() }
+}
+
+/// Appends `?width=256` (or `&width=256`) to Shopify CDN URLs for fast thumbnail fetches.
+pub fn shopify_thumb_url(url: str) -> str {
+    if !url.starts_with("https://cdn.shopify.com/") {
+        return url.clone()
+    }
+    if url.contains("width=") {
+        return url.clone()
+    }
+    if url.contains("?") {
+        "${url}&width=256"
+    } else {
+        "${url}?width=256"
+    }
+}
+
+/// Deterministic FNV-1a 64-bit hex hash for thumbnail disk cache keys.
+@overflow(wrap)
+pub fn fnv1a_hex(s: str) -> str {
+    let h: u64 = 0xcbf29ce484222325u64
+    let prime: u64 = 0x100000001b3u64
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * prime
+    }
+    let hex = "0123456789abcdef"
+    let b = std.bytes.Bytes.with_capacity(16u64)
+    for shift in 0..16u64 {
+        let nib = (h >> ((15u64 - shift) * 4u64)) & 0xfu64
+        b.push_byte(hex.byte(nib))
+    }
+    b.to_str() catch { _ => "0000000000000000" }
+}
+
+priv fn parse_str_array(c: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = c
+    while (cur.next_elem() catch { _ => .None }) is .Some(el) {
+        let s = el.as_str() catch { _ => "" }
+        if !s.is_empty() { out.push(s) }
+    }
+    out
+}
+
+/// Parses `GET /api/v1/picks` response JSON into `Vec<Pick>`.
+pub fn parse_picks_json(bytes: [u8]) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    let root = std.json.Cursor.new(bytes)
+    let arr = root.field("picks") catch { _ => return out }
+    while (arr.next_elem() catch { _ => .None }) is .Some(item) {
+        let slug = item.str_or("slug", "") catch { _ => "" }
+        if slug.is_empty() { continue }
+        let price_cents = item.u64_or("priceCents", 0u64) catch { _ => 0u64 }
+        let currency = item.str_or("currency", "USD") catch { _ => "USD" }
+        let price_formatted = item.str_or("priceFormatted", format_money(price_cents, currency)) catch { _ => format_money(price_cents, currency) }
+        let list_price_formatted = item.str_or("listPriceFormatted", "") catch { _ => "" }
+        let price_src = item.str_or("priceSource", "reference") catch { _ => "reference" }
+        let avail_opt = item.opt_bool("available") catch { _ => .None }
+        let available = avail_opt ?? true
+
+        let certs: Vec<str> = []
+        if (item.opt_field("certifications") catch { _ => .None }) is .Some(cc) {
+            certs = parse_str_array(cc)
+        }
+
+        let specs_keys: Vec<str> = []
+        let specs_vals: Vec<str> = []
+        if (item.opt_field("specs") catch { _ => .None }) is .Some(sc) {
+            let mut_sc = sc
+            while (mut_sc.next_field() catch { _ => .None }) is .Some(f) {
+                let k = std.text.from_utf8_slice(f.key_raw) catch { _ => "" }
+                let v = f.value.as_str() catch { _ => "" }
+                if !k.is_empty() && !v.is_empty() {
+                    specs_keys.push(k)
+                    specs_vals.push(v)
+                }
+            }
+        }
+
+        let r_val: f64 = 0.0
+        let r_cnt: u64 = 0u64
+        if (item.opt_field("rating") catch { _ => .None }) is .Some(rc) {
+            r_val = rc.f64_or("value", 0.0) catch { _ => 0.0 }
+            r_cnt = rc.u64_or("count", 0u64) catch { _ => 0u64 }
+        }
+
+        out.push(Pick {
+            slug: slug.clone()
+            category: item.str_or("category", "") catch { _ => "" }
+            category_label: item.str_or("categoryLabel", "") catch { _ => "" }
+            slot: item.str_or("slot", "") catch { _ => "" }
+            name: item.str_or("name", slug.clone()) catch { _ => slug.clone() }
+            brand: item.str_or("brand", "") catch { _ => "" }
+            evidence_grade: item.str_or("evidenceGrade", "B") catch { _ => "B" }
+            unit_cost_label: item.str_or("unitCostLabel", "") catch { _ => "" }
+            overpriced_trap: item.str_or("overpricedTrap", "") catch { _ => "" }
+            value_note: item.str_or("valueNote", "") catch { _ => "" }
+            price_cents
+            price_formatted
+            list_price_formatted
+            currency
+            available
+            has_live_price: price_src == "shopify-live"
+            merchant_name: item.str_or("merchantName", "") catch { _ => "" }
+            buy_channel: item.str_or("buyChannel", "direct") catch { _ => "direct" }
+            buy_url: item.str_or("buyUrl", "") catch { _ => "" }
+            checkout_url: item.str_or("checkoutUrl", "") catch { _ => "" }
+            is_direct_shopify: item.bool_or("isDirectShopifyLink", false) catch { _ => false }
+            detail_url: item.str_or("detailUrl", "") catch { _ => "" }
+            verdict: item.str_or("verdict", "") catch { _ => "" }
+            evidence: item.str_or("evidence", "") catch { _ => "" }
+            why_not_others: item.str_or("whyNotOthers", "") catch { _ => "" }
+            certifications: certs
+            specs_keys
+            specs_vals
+            shopify_product_id: item.str_or("shopifyProductId", "") catch { _ => "" }
+            shopify_variant_id: item.str_or("shopifyVariantId", "") catch { _ => "" }
+            shipping_summary: item.str_or("shippingSummary", "") catch { _ => "" }
+            rating_value: r_val
+            rating_count: r_cnt
+            image_url: item.str_or("imageUrl", "") catch { _ => "" }
+            verified_at: item.str_or("verifiedAt", "") catch { _ => "" }
+        })
+    }
+    out
+}
+
+/// Parses `GET /api/v1/stacks` response JSON into `Vec<Stack>`.
+pub fn parse_stacks_json(bytes: [u8]) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    let root = std.json.Cursor.new(bytes)
+    let arr = root.field("stacks") catch { _ => return out }
+    while (arr.next_elem() catch { _ => .None }) is .Some(item) {
+        let slug = item.str_or("slug", "") catch { _ => "" }
+        if slug.is_empty() { continue }
+        let pick_slugs: Vec<str> = []
+        let pick_names: Vec<str> = []
+        let picks_arr = item.opt_field("previewPicks") catch { _ => .None }
+        if picks_arr is .None {
+            picks_arr = item.opt_field("picks") catch { _ => .None }
+        }
+        if picks_arr is .Some(pc) {
+            let mut_pc = pc
+            while (mut_pc.next_elem() catch { _ => .None }) is .Some(pe) {
+                let ps = pe.str_or("slug", "") catch { _ => "" }
+                let pn = pe.str_or("name", ps.clone()) catch { _ => ps.clone() }
+                if !ps.is_empty() {
+                    pick_slugs.push(ps)
+                    pick_names.push(pn)
+                }
+            }
+        }
+        if pick_slugs.is_empty() {
+            if (item.opt_field("productSlugs") catch { _ => .None }) is .Some(psc) {
+                pick_slugs = parse_str_array(psc)
+            }
+        }
+        let total_cents = item.u64_or("totalPriceCents", 0u64) catch { _ => 0u64 }
+        let total_fmt = item.str_or("totalPriceFormatted", item.str_or("totalFormatted", format_money(total_cents, "USD")) catch { _ => format_money(total_cents, "USD") }) catch { _ => format_money(total_cents, "USD") }
+        let comp_fmt = item.str_or("comparableTotalFormatted", item.str_or("comparableFormatted", "") catch { _ => "" }) catch { _ => "" }
+        out.push(Stack {
+            slug: slug.clone()
+            name: item.str_or("name", slug.clone()) catch { _ => slug.clone() }
+            short_name: item.str_or("shortName", "") catch { _ => "" }
+            summary: item.str_or("summary", "") catch { _ => "" }
+            comparable_label: item.str_or("comparableLabel", "") catch { _ => "" }
+            total_cents
+            total_formatted: total_fmt
+            comparable_formatted: comp_fmt
+            savings_formatted: item.str_or("savingsFormatted", "") catch { _ => "" }
+            pick_slugs
+            pick_names
+        })
+    }
+    out
+}
+
+/// Parses `GET`/`POST /api/v1/search` and `GET /api/v1/compare` JSON responses.
+pub fn parse_search_json(bytes: [u8]) -> SearchResult {
+    let offers: Vec<SearchOffer> = []
+    let messages: Vec<str> = []
+    let root = std.json.Cursor.new(bytes)
+    let next_cursor = root.str_or("nextCursor", "") catch { _ => "" }
+    if (root.opt_field("messages") catch { _ => .None }) is .Some(mc) {
+        messages = parse_str_array(mc)
+    }
+    if (root.opt_field("offers") catch { _ => .None }) is .Some(arr) {
+        let mut_arr = arr
+        while (mut_arr.next_elem() catch { _ => .None }) is .Some(item) {
+            let pid = item.str_or("shopifyProductId", "") catch { _ => "" }
+            let vid = item.str_or("shopifyVariantId", "") catch { _ => "" }
+            let title = item.str_or("title", "Untitled") catch { _ => "Untitled" }
+            let product_url = item.str_or("productUrl", "") catch { _ => "" }
+            let checkout_url = item.str_or("checkoutUrl", "") catch { _ => "" }
+            let merchant_domain = item.str_or("merchantDomain", "") catch { _ => "" }
+            if merchant_domain.is_empty() && !product_url.is_empty() {
+                merchant_domain = extract_host(product_url)
+            }
+            let r_val: f64 = 0.0
+            let r_cnt: u64 = 0u64
+            if (item.opt_field("rating") catch { _ => .None }) is .Some(rc) {
+                r_val = rc.f64_or("value", 0.0) catch { _ => 0.0 }
+                r_cnt = rc.u64_or("count", 0u64) catch { _ => 0u64 }
+            }
+            offers.push(SearchOffer {
+                shopify_product_id: pid
+                shopify_variant_id: vid
+                title
+                variant_title: item.str_or("variantTitle", "") catch { _ => "" }
+                price_cents: item.u64_or("priceCents", 0u64) catch { _ => 0u64 }
+                list_price_cents: item.u64_or("listPriceCents", 0u64) catch { _ => 0u64 }
+                currency: item.str_or("currency", "USD") catch { _ => "USD" }
+                available: item.bool_or("available", true) catch { _ => true }
+                merchant_name: item.str_or("merchantName", merchant_domain) catch { _ => merchant_domain }
+                merchant_domain
+                product_url
+                checkout_url
+                image_url: item.str_or("imageUrl", "") catch { _ => "" }
+                rating_value: r_val
+                rating_count: r_cnt
+                shipping_summary: item.str_or("shippingSummary", "") catch { _ => "" }
+                promoted: item.bool_or("promoted", false) catch { _ => false }
+            })
+        }
+    }
+    SearchResult { offers, next_cursor, messages }
+}
+
+/// Parses `shop account --format json` output.
+pub fn parse_shop_account_json(bytes: [u8]) -> ShopAccount {
+    let root = std.json.Cursor.new(bytes)
+    let ok = root.bool_or("ok", false) catch { _ => false }
+    if !ok {
+        let msg = if (root.opt_field("error") catch { _ => .None }) is .Some(ec) {
+            ec.str_or("message", "Not signed in") catch { _ => "Not signed in" }
+        } else {
+            "Not signed in"
+        }
+        return ShopAccount {
+            signed_in: false
+            email: ""
+            name: ""
+            preferred_address_id: ""
+            addresses: []
+            error_message: msg
+        }
+    }
+    let data = root.field("data") catch { _ => return ShopAccount { signed_in: true, email: "", name: "", preferred_address_id: "", addresses: [], error_message: "" } }
+    let email = ""
+    let name = ""
+    if (data.opt_field("buyer") catch { _ => .None }) is .Some(bc) {
+        email = bc.str_or("email", "") catch { _ => "" }
+        let first = bc.str_or("first_name", "") catch { _ => "" }
+        let last = bc.str_or("last_name", "") catch { _ => "" }
+        name = if !first.is_empty() && !last.is_empty() { "${first} ${last}" } else if !first.is_empty() { first } else { email.clone() }
+    }
+    let preferred_address_id = data.str_or("preferred_address_id", "") catch { _ => "" }
+    let addresses: Vec<ShopAddress> = []
+    if (data.opt_field("addresses") catch { _ => .None }) is .Some(ac) {
+        let mut_ac = ac
+        while (mut_ac.next_elem() catch { _ => .None }) is .Some(ae) {
+            let aid = ae.str_or("id", "") catch { _ => "" }
+            let street = ae.str_or("street_address", "") catch { _ => "" }
+            let city = ae.str_or("address_locality", "") catch { _ => "" }
+            let addr_region = ae.str_or("address_region", "") catch { _ => "" }
+            let country = ae.str_or("address_country", "US") catch { _ => "US" }
+            let raw_bytes = ae.raw() catch { _ => [] }
+            let raw_json = std.text.from_utf8_slice(raw_bytes) catch { _ => "{}" }
+            let label = if !street.is_empty() && !city.is_empty() {
+                "${street}, ${city} ${addr_region} (${country})"
+            } else if !city.is_empty() {
+                "${city}, ${country}"
+            } else {
+                aid.clone()
+            }
+            addresses.push(ShopAddress { id: aid, label, country, raw_json })
+        }
+    }
+    ShopAccount {
+        signed_in: true
+        email
+        name
+        preferred_address_id
+        addresses
+        error_message: ""
+    }
+}
+
+/// Parses `shop account login --wait 0 --format json` output.
+pub fn parse_shop_login_json(bytes: [u8]) -> ShopLoginPending {
+    let root = std.json.Cursor.new(bytes)
+    let ok = root.bool_or("ok", false) catch { _ => false }
+    if !ok {
+        let msg = if (root.opt_field("error") catch { _ => .None }) is .Some(ec) {
+            ec.str_or("message", "Login failed") catch { _ => "Login failed" }
+        } else {
+            "shop CLI unavailable"
+        }
+        return ShopLoginPending { verification_url: "", user_code: "", signed_in: false, message: msg }
+    }
+    let data = root.field("data") catch { _ => return ShopLoginPending { verification_url: "", user_code: "", signed_in: false, message: "Invalid login payload" } }
+    let signed_in = data.bool_or("signed_in", false) catch { _ => false }
+    let url = data.str_or("verification_uri_complete", "") catch { _ => "" }
+    if url.is_empty() {
+        url = data.str_or("verification_uri", "") catch { _ => "" }
+    }
+    if url.is_empty() {
+        url = data.str_or("verification_url", "") catch { _ => "" }
+    }
+    let code = data.str_or("user_code", "") catch { _ => "" }
+    if code.is_empty() {
+        code = data.str_or("code", "") catch { _ => "" }
+    }
+    let status = data.str_or("status", "") catch { _ => "" }
+    let msg = if signed_in {
+        "Connected to Shop"
+    } else if !code.is_empty() {
+        "Approve code ${code} in your browser"
+    } else if !status.is_empty() {
+        status
+    } else {
+        "Waiting for Shop sign-in approval"
+    }
+    ShopLoginPending { verification_url: url, user_code: code, signed_in, message: msg }
+}
+
+/// Parses `shop order search --format json` output.
+pub fn parse_shop_orders_json(bytes: [u8]) -> Vec<ShopOrder> {
+    let out: Vec<ShopOrder> = []
+    let root = std.json.Cursor.new(bytes)
+    if !(root.bool_or("ok", false) catch { _ => false }) { return out }
+    let data = root.field("data") catch { _ => return out }
+    let arr_opt = data.opt_field("orders") catch { _ => .None }
+    let .Some(arr) = arr_opt else { return out }
+    let mut_arr = arr
+    while (mut_arr.next_elem() catch { _ => .None }) is .Some(ord) {
+        let id = ord.str_or("id", "") catch { _ => "" }
+        let order_number = ord.str_or("name", ord.str_or("order_number", id) catch { _ => id }) catch { _ => id }
+        let merchant_name = if (ord.opt_field("merchant") catch { _ => .None }) is .Some(mc) {
+            mc.str_or("name", "") catch { _ => "" }
+        } else if (ord.opt_field("seller") catch { _ => .None }) is .Some(sc) {
+            sc.str_or("name", "") catch { _ => "" }
+        } else {
+            ord.str_or("merchant_name", "Shopify merchant") catch { _ => "Shopify merchant" }
+        }
+        let status = ord.str_or("status", ord.str_or("fulfillment_status", "PROCESSING") catch { _ => "PROCESSING" }) catch { _ => "PROCESSING" }
+        let created_at = ord.str_or("created_at", ord.str_or("placed_at", "") catch { _ => "" }) catch { _ => "" }
+        let total_formatted = ""
+        if (ord.opt_field("total") catch { _ => .None }) is .Some(tc) {
+            let amt = tc.u64_or("amount", 0u64) catch { _ => 0u64 }
+            let cur = tc.str_or("currency", "USD") catch { _ => "USD" }
+            if amt > 0u64 { total_formatted = format_money(amt, cur) }
+        }
+        let items_summary = ""
+        if (ord.opt_field("line_items") catch { _ => .None }) is .Some(lic) {
+            let mut_lic = lic
+            let count: u64 = 0u64
+            while (mut_lic.next_elem() catch { _ => .None }) is .Some(li) {
+                let t = li.str_or("title", "") catch { _ => "" }
+                if !t.is_empty() {
+                    if count == 0u64 { items_summary = t }
+                    count += 1u64
+                }
+            }
+            if count > 1u64 {
+                items_summary.push(" + ${count - 1u64} more")
+            }
+        }
+        let tracking_url = ord.str_or("tracking_url", ord.str_or("permalink_url", "") catch { _ => "" }) catch { _ => "" }
+        if tracking_url.is_empty() {
+            if (ord.opt_field("fulfillments") catch { _ => .None }) is .Some(fc) {
+                let mut_fc = fc
+                if (mut_fc.next_elem() catch { _ => .None }) is .Some(fe) {
+                    tracking_url = fe.str_or("tracking_url", "") catch { _ => "" }
+                }
+            }
+        }
+        let st_lo = to_lower_ascii(status)
+        let active = !(st_lo.contains("delivered") || st_lo.contains("cancel") || st_lo.contains("refund"))
+        out.push(ShopOrder {
+            id
+            order_number
+            merchant_name
+            status
+            total_formatted
+            created_at
+            items_summary
+            tracking_url
+            active
+        })
+    }
+    out
+}
+
+/// Parses `shop catalog get <id> --format json` variant options.
+pub fn parse_shop_product_variants_json(bytes: [u8]) -> Vec<VariantChoice> {
+    let out: Vec<VariantChoice> = []
+    let root = std.json.Cursor.new(bytes)
+    if !(root.bool_or("ok", false) catch { _ => false }) { return out }
+    let data = root.field("data") catch { _ => return out }
+    let prod = (data.opt_field("product") catch { _ => .None }) ?? data
+    let .Some(vars) = (prod.opt_field("variants") catch { _ => .None }) else { return out }
+    let mut_vars = vars
+    while (mut_vars.next_elem() catch { _ => .None }) is .Some(v) {
+        let id = v.str_or("id", "") catch { _ => "" }
+        if id.is_empty() { continue }
+        let title = v.str_or("title", "Default") catch { _ => "Default" }
+        let price_cents: u64 = 0u64
+        let currency = "USD"
+        if (v.opt_field("price") catch { _ => .None }) is .Some(pc) {
+            price_cents = pc.u64_or("amount", 0u64) catch { _ => 0u64 }
+            currency = pc.str_or("currency", "USD") catch { _ => "USD" }
+        }
+        let available = if (v.opt_field("availability") catch { _ => .None }) is .Some(ac) {
+            ac.bool_or("available", true) catch { _ => true }
+        } else {
+            true
+        }
+        let url = v.str_or("url", "") catch { _ => "" }
+        let checkout_url = v.str_or("checkout_url", "") catch { _ => "" }
+        let merchant_name = ""
+        let merchant_domain = ""
+        if (v.opt_field("seller") catch { _ => .None }) is .Some(sc) {
+            merchant_name = sc.str_or("name", "") catch { _ => "" }
+            merchant_domain = sc.str_or("domain", "") catch { _ => "" }
+        }
+        if merchant_domain.is_empty() && !url.is_empty() {
+            merchant_domain = extract_host(url)
+        }
+        out.push(VariantChoice {
+            id
+            title
+            price_cents
+            currency
+            available
+            url
+            checkout_url
+            merchant_domain
+            merchant_name
+        })
+    }
+    out
+}
+
+/// Parses `shop checkout create|get|update|complete --format json` output,
+/// preserving exact opaque payment instruments verbatim per Shop UCP rules.
+pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: str) -> CheckoutSession {
+    let root = std.json.Cursor.new(bytes)
+    let ok = root.bool_or("ok", false) catch { _ => false }
+    if !ok {
+        let msg = if (root.opt_field("error") catch { _ => .None }) is .Some(ec) {
+            ec.str_or("message", "Checkout request failed") catch { _ => "Checkout request failed" }
+        } else {
+            "Checkout request failed"
+        }
+        return CheckoutSession {
+            checkout_id: ""
+            shop_domain: shop_domain.clone()
+            merchant_name: merchant_name.clone()
+            status: "error"
+            total_formatted: ""
+            subtotal_formatted: ""
+            shipping_formatted: ""
+            tax_formatted: ""
+            continue_url: ""
+            messages: []
+            instruments: []
+            raw_checkout_json: ""
+            order_id: ""
+            error_message: msg
+        }
+    }
+    let data = root.field("data") catch { _ => return CheckoutSession { checkout_id: "", shop_domain: shop_domain.clone(), merchant_name: merchant_name.clone(), status: "error", total_formatted: "", subtotal_formatted: "", shipping_formatted: "", tax_formatted: "", continue_url: "", messages: [], instruments: [], raw_checkout_json: "", order_id: "", error_message: "Missing checkout data" } }
+    let co = (data.opt_field("checkout") catch { _ => .None }) ?? data
+    let raw_bytes = co.raw() catch { _ => [] }
+    let raw_checkout_json = std.text.from_utf8_slice(raw_bytes) catch { _ => "" }
+    let checkout_id = co.str_or("id", "") catch { _ => "" }
+    let status = co.str_or("status", "incomplete") catch { _ => "incomplete" }
+    let continue_url = co.str_or("continue_url", "") catch { _ => "" }
+    let currency = co.str_or("currency", "USD") catch { _ => "USD" }
+
+    let total_formatted = ""
+    let subtotal_formatted = ""
+    let shipping_formatted = ""
+    let tax_formatted = ""
+    if (co.opt_field("totals") catch { _ => .None }) is .Some(tc) {
+        let mut_tc = tc
+        while (mut_tc.next_elem() catch { _ => .None }) is .Some(t) {
+            let kind = t.str_or("type", "") catch { _ => "" }
+            let amt = t.u64_or("amount", 0u64) catch { _ => 0u64 }
+            let fmt = format_money(amt, currency)
+            if kind == "total" { total_formatted = fmt }
+            else if kind == "subtotal" { subtotal_formatted = fmt }
+            else if kind == "fulfillment" || kind == "shipping" { shipping_formatted = fmt }
+            else if kind == "tax" { tax_formatted = fmt }
+        }
+    }
+
+    let messages: Vec<str> = []
+    if (co.opt_field("messages") catch { _ => .None }) is .Some(mc) {
+        let mut_mc = mc
+        while (mut_mc.next_elem() catch { _ => .None }) is .Some(me) {
+            let txt = me.str_or("content", me.str_or("message", "") catch { _ => "" }) catch { _ => "" }
+            if !txt.is_empty() { messages.push(txt) }
+        }
+    }
+
+    let instruments: Vec<PaymentInstrument> = []
+    if (co.opt_field("payment") catch { _ => .None }) is .Some(pc) {
+        if (pc.opt_field("instruments") catch { _ => .None }) is .Some(ic) {
+            let mut_ic = ic
+            while (mut_ic.next_elem() catch { _ => .None }) is .Some(ie) {
+                let iid = ie.str_or("id", "") catch { _ => "" }
+                let itype = ie.str_or("type", "card") catch { _ => "card" }
+                let label = itype.clone()
+                if (ie.opt_field("display") catch { _ => .None }) is .Some(dc) {
+                    let brand = dc.str_or("brand", "") catch { _ => "" }
+                    let last4 = dc.str_or("last_digits", dc.str_or("last4", "") catch { _ => "" }) catch { _ => "" }
+                    let desc = dc.str_or("description", "") catch { _ => "" }
+                    if !desc.is_empty() {
+                        label = desc
+                    } else if !brand.is_empty() && !last4.is_empty() {
+                        label = "${brand} •••• ${last4}"
+                    }
+                }
+                let ib = ie.raw() catch { _ => [] }
+                let raw_json = std.text.from_utf8_slice(ib) catch { _ => "" }
+                if !raw_json.is_empty() {
+                    instruments.push(PaymentInstrument { id: iid, label, raw_json })
+                }
+            }
+        }
+    }
+
+    let order_id = ""
+    if (co.opt_field("order") catch { _ => .None }) is .Some(oc) {
+        order_id = oc.str_or("id", oc.str_or("order_number", "") catch { _ => "" }) catch { _ => "" }
+    }
+
+    CheckoutSession {
+        checkout_id
+        shop_domain: shop_domain.clone()
+        merchant_name: merchant_name.clone()
+        status
+        total_formatted
+        subtotal_formatted
+        shipping_formatted
+        tax_formatted
+        continue_url
+        messages
+        instruments
+        raw_checkout_json
+        order_id
+        error_message: ""
+    }
+}

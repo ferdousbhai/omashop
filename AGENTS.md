@@ -2,8 +2,13 @@
 
 Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulkan (`pkg/ui` + `wgpu-native` v29), powered by the `upgraded.living` API and Shopify's official `@shopify/shop` CLI (`shop`).
 
-- Repo-local Blood language skill lives at `.agents/skills/blood/SKILL.md`.
+- Repo-local Blood language skill lives strictly in this repo at `.agents/skills/blood/SKILL.md` (symlinked at `.claude/skills/blood`) and nowhere else.
 - User-facing Omashop skill lives at `docs/skills/omashop/SKILL.md` (also embedded in `src/cli.blood` for `omashop skill install`).
+
+## Blood-native direction & contributing back to Blood
+
+- **Be Blood-native**: keep `omashop` written in idiomatic Blood (`pkg/ui`, `pkg/image`, `std.json`, `std.sys`) rather than bolting on a separate GUI or runtime stack. Keep C FFI strictly minimal (only audited system `libcurl.so.4` for TLS until Blood's `pkg/tls` is audited, plus OS `eventfd`/`xdg-open` glue).
+- **Contribute back to `anomalyco/blood`**: use `omashop` to stress-test Blood on real Linux ARM64/x86_64 desktop workloads (Omarchy + Wayland + Vulkan/Asahi Borealis). When we hit compiler, stdlib, or `pkg/ui` bugs or ergonomics gaps, isolate minimal reproductions, report them (with verified patches/measurements) on `anomalyco/blood/issues`, and delete local workarounds from `vendor/ui/` as upstream fixes ship.
 
 ## Architecture & Security Boundaries
 

@@ -26,9 +26,19 @@ Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** with V
 | `?` or `F1` | Toggle shortcuts overlay |
 | `Ctrl+Q` | Quit Omashop |
 
-## Build, Test & Install
+## Install
 
-Requires Blood `v0.0.22`, Clang 19+, `curl`, Wayland/HarfBuzz/FreeType dev libraries, and `@shopify/shop` (`bin/install-local` installs `@shopify/shop` via `npm` automatically if missing).
+On Omarchy / Arch Linux (`x86_64` and `aarch64`; installs `@shopify/shop` automatically if missing):
+
+```sh
+curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash
+```
+
+Pass `--with-skill` to also register `~/.agents/skills/omashop/SKILL.md`, or `--user` to install under `~/.local` without `sudo`.
+
+## Build from source
+
+Requires Blood `v0.0.22`, Clang 19+, `curl`, Wayland/HarfBuzz/FreeType dev libraries, and `@shopify/shop`.
 
 ```sh
 ./bin/test

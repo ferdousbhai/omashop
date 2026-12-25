@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            blood_host: linux-x86_64
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            blood_host: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux UI & TLS dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 \
+            libcurl4-openssl-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxcb1-dev \
+            libxcb-randr0-dev \
+            libfreetype-dev \
+            libharfbuzz-dev \
+            libfontconfig-dev \
+            unzip
+
+      - name: Install Blood v0.0.22 (SHA-256 verified)
+        run: |
+          ver=0.0.22
+          archive="blood-${ver}-${{ matrix.blood_host }}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          tmp=$(mktemp -d)
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (cd "${tmp}" && grep "  ${archive}\$" SHA256SUMS.txt | sha256sum -c -)
+          mkdir -p "$HOME/.blood/toolchains/${ver}" "$HOME/.blood/bin"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.blood/toolchains/${ver}"
+          ln -sfn "$HOME/.blood/toolchains/${ver}/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Test & build
+        env:
+          BLOOD_CC: clang-19
+        run: |
+          ./bin/test
+          ./bin/build
+          ./bin/run --version
+
+      - name: Package release tarball
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          stage="omashop-${ver}-${{ matrix.arch }}"
+          mkdir -p "dist/${stage}"
+          install -m755 build/omashop "dist/${stage}/omashop"
+          install -m755 vendor/ui/vendor/lib/libwgpu_native.so "dist/${stage}/libwgpu_native.so"
+          install -m644 share/omashop.desktop "dist/${stage}/omashop.desktop"
+          install -m644 share/omashop.svg "dist/${stage}/omashop.svg"
+          install -m644 LICENSE "dist/${stage}/LICENSE"
+          tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
+          ls -lh "dist/${stage}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omashop-${{ matrix.arch }}
+          path: dist/omashop-*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp install.sh artifacts/install.sh
+          (cd artifacts && sha256sum omashop-*.tar.gz install.sh > SHA256SUMS)
+          cat artifacts/SHA256SUMS
+          cat > artifacts/RELEASE_NOTES.md <<'NOTES'
+          Native Omarchy Shop app written in pure Blood + Vulkan, showcasing curated animal-free picks from upgraded.living, live Shopify Global Catalog search, and native Shop checkout/orders via the official shop CLI.
+
+          Install on Omarchy / Arch Linux:
+
+          ```sh
+          curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash
+          ```
+          NOTES
+          sed -i 's/^          //' artifacts/RELEASE_NOTES.md
+          gh release create "${GITHUB_REF_NAME}" \
+            artifacts/omashop-*.tar.gz \
+            artifacts/install.sh \
+            artifacts/SHA256SUMS \
+            --title "Omashop ${GITHUB_REF_NAME}" \
+            --notes-file artifacts/RELEASE_NOTES.md

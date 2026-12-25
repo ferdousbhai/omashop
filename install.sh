@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO="ferdousbhai/omashop"
-RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.2.0}"
+RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.2.1}"
 BASE_URL="${OMASHOP_RELEASES:-https://github.com/$REPO/releases/download/$RELEASE_TAG}"
 WITH_SKILL=0
 USER_INSTALL=0
@@ -76,7 +76,13 @@ else
 fi
 
 if [[ $OS == Linux ]] && (( ! USER_INSTALL )) && command -v pacman >/dev/null; then
-  $SUDO pacman -S --needed --noconfirm curl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig xdg-utils
+  missing_pkgs=()
+  while IFS= read -r pkg; do
+    [[ -n $pkg ]] && missing_pkgs+=("$pkg")
+  done < <(pacman -T curl wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig xdg-utils 2>/dev/null || true)
+  if (( ${#missing_pkgs[@]} > 0 )); then
+    $SUDO pacman -S --needed --noconfirm "${missing_pkgs[@]}"
+  fi
 fi
 
 WORK="$(mktemp -d)"

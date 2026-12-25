@@ -3,4 +3,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.blood/bin:$PATH"
 cd "$ROOT"
+if [ ! -d .blood/pkgs ]; then
+  blood pkg fetch
+fi
 blood test omashop --engine vm "$@"

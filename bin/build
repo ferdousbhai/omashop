@@ -5,5 +5,8 @@ export PATH="$HOME/.blood/bin:$PATH"
 "$ROOT/bin/setup-wgpu"
 cd "$ROOT"
 mkdir -p build
+if [ ! -d .blood/pkgs ]; then
+  blood pkg fetch
+fi
 blood check omashop
 blood build omashop.main -o build/omashop

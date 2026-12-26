@@ -2,12 +2,12 @@
 
 ![Omashop running on Omarchy with Vulkan](docs/screenshot.png)
 
-Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan (`pkg/ui` + `wgpu-native`) on Linux/Omarchy** and **Metal + AppKit on macOS Apple Silicon**. Features a responsive multi-column visual product gallery, live Omarchy / macOS dark & light theme parity, 100 vetted animal-free picks from [upgraded.living](https://upgraded.living), clipboard & screen-snip visual search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via Shopify's official `shop` CLI.
+Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan (`pkg/ui` + `wgpu-native`) on Linux/Omarchy** and **Metal + AppKit on macOS Apple Silicon**. Features a full-width photo gallery, Omarchy / macOS dark & light theme parity, the vetted animal-free picks from [upgraded.living](https://upgraded.living), clipboard & screen-snip visual search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via Shopify's official `shop` CLI.
 
 ## Features
 
-- **Visual Curated Gallery (`Ctrl+1`)**: Responsive 2–5 column photo card grid opening instantaneously from local cache (`~/.cache/omashop/`, strictly respecting Shopify's <=480s price/availability TTL) across 100 third-party tested, 100% animal-free picks with live prices, assay verdicts, overpriced traps avoided, and a studio detail inspector.
-- **Curated Stacks (`Ctrl+2`)**: Multi-item protocols in a compact card grid with live totals and savings vs overpriced equivalents.
+- **Visual Curated Gallery (`Ctrl+1`)**: A photo grid as wide as the window, opening instantaneously from local cache (`~/.cache/omashop/`, strictly respecting Shopify's <=480s price/availability TTL) across every third-party tested, 100% animal-free pick. Open one for a large photo with its verdict, live price, evidence and specs.
+- **Curated Stacks (`Ctrl+2`)**: Multi-item setups with live totals and savings vs overpriced equivalents. Open one to see every pick in it.
 - **Search All Shopify + Visual Search (`Ctrl+3`, `Ctrl+I`, `Ctrl+Shift+S`)**: Searches millions of Shopify merchants live via `upgraded.living/api/v1/search` with structured filters (max price, country/currency, Animal-Free toggle, sort, pagination), multi-modal `Find Similar`, **clipboard image paste (`Ctrl+I` / `Ctrl+Shift+V`)**, **region screen snip (`Ctrl+Shift+S`, `slurp`+`grim` on Wayland / `screencapture` on macOS)** encoded in pure Blood (`pkg/image`), and live size/option switching via `shop catalog get`.
 - **Local Watchlist & Delivery Alerts (`Ctrl+D`, `Ctrl+L`)**: Bookmark any curated or global product (`~/.local/share/omashop/watchlist.json`) to track price drops, target prices, restocks, and Shop order shipment transitions (`Confirmed -> Shipped -> Delivered`), with native desktop notifications (`notify-send` / macOS Notification Center) and an opt-in 15-minute background timer (`omashop alerts enable`).
 - **Native Shop Checkout & Orders (`Ctrl+4`, `Ctrl+B`)**: Integrates Shopify's official `@shopify/shop` CLI (`shop`) for in-app device sign-in, live order tracking, per-merchant bags, and single-shot native checkout confirmation — with verbatim browser checkout always one click away.
@@ -19,15 +19,15 @@ Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan 
 | Key | Action |
 |---|---|
 | `Ctrl+1` / `2` / `3` / `4` | Switch Curated / Stacks / Search / Orders |
-| Arrow keys | Browse gallery cards |
-| `Enter` (Search tab) | Run global Shopify catalog search |
+| Arrow keys | Move the selection, or step between open products |
+| `Enter` | Open the selection, or run the search |
 | `Ctrl+I` / `Ctrl+Shift+V` | Visual search from clipboard image |
 | `Ctrl+Shift+S` | Snip screen region for visual search |
 | `Ctrl+D` | Watch / unwatch selected product |
 | `Ctrl+L` | Open Watchlist & Delivery Alerts |
 | `Ctrl+B` | Open shopping bag |
 | `Ctrl+R` | Refresh live prices |
-| `Esc` / `?` / `Ctrl+Q` | Close modal / Shortcuts / Quit |
+| `Esc` / `?` / `Ctrl+Q` | Go back / Shortcuts / Quit |
 
 ## Install
 

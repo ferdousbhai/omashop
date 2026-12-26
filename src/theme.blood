@@ -17,6 +17,8 @@ pub struct Palette {
     pub selection: ui.Color
     pub green: ui.Color
     pub yellow: ui.Color
+    /// Yellow that reads as text on the background.
+    pub yellow_text: ui.Color
     pub red: ui.Color
     pub cyan: ui.Color
     pub radius: f32
@@ -31,12 +33,13 @@ pub fn Palette.default_dark() -> Palette {
         border: ui.Color.from_rgb(0x323854u32, 1.0)
         fg: ui.Color.from_rgb(0xa9b1d6u32, 1.0)
         fg_bright: ui.Color.from_rgb(0xc0caf5u32, 1.0)
-        muted: ui.Color.from_rgb(0x565f89u32, 1.0)
+        muted: ui.Color.from_rgb(0x8d95bbu32, 1.0)
         accent: ui.Color.from_rgb(0x7aa2f7u32, 1.0)
         accent_fg: ui.Color.from_rgb(0x0e0e14u32, 1.0)
         selection: ui.Color.from_rgb(0x292e42u32, 1.0)
         green: ui.Color.from_rgb(0x9ece6au32, 1.0)
         yellow: ui.Color.from_rgb(0xe0af68u32, 1.0)
+        yellow_text: ui.Color.from_rgb(0xe0af68u32, 1.0)
         red: ui.Color.from_rgb(0xf7768eu32, 1.0)
         cyan: ui.Color.from_rgb(0x449dabu32, 1.0)
         radius: 0.0
@@ -58,18 +61,29 @@ pub fn Palette.default_light() -> Palette {
         selection: ui.Color.from_rgb(0xe1e8fbu32, 1.0)
         green: ui.Color.from_rgb(0x1f8a4cu32, 1.0)
         yellow: ui.Color.from_rgb(0xb4690eu32, 1.0)
+        yellow_text: ui.Color.from_rgb(0xb4690eu32, 1.0)
         red: ui.Color.from_rgb(0xd1242fu32, 1.0)
         cyan: ui.Color.from_rgb(0x0f7b8au32, 1.0)
         radius: 10.0
     }
 }
 
-pub fn Palette.kit_theme(p: Palette) -> ui.tokens.Theme {
-    if p.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let la = luminance(a) + 0.05
+    let lb = luminance(b) + 0.05
+    if la > lb { la / lb } else { lb / la }
 }
 
-pub fn Palette.small_radius(p: Palette) -> f32 {
-    if p.radius > 4.0 { 4.0 } else { p.radius }
+/// `c`, moved toward the theme's brightest text only as far as it takes to read on its background.
+priv fn Palette.readable(p: Palette, c: ui.Color) -> ui.Color {
+    for i in 0..10u64 {
+        let m = ui.Color.mix_srgb(c, p.fg_bright, i.to_f32() / 10.0)
+        if contrast(m, p.bg) >= 5.6 { return m }
+    }
+    p.fg_bright
 }
 
 priv fn hex_nibble(b: u8) -> Option<u32> {
@@ -235,6 +249,8 @@ pub fn parse_colors_toml(text: str, radius: f32) -> Palette {
     if !has_fg_bright {
         p.fg_bright = p.fg
     }
+    p.muted = p.readable(p.muted)
+    p.yellow_text = p.readable(p.yellow)
     p.border = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.16 } else { 0.18 })
     p.accent_fg = if is_light_rgb(accent_rgb) {
         ui.Color.from_rgb(0x111218u32, 1.0)

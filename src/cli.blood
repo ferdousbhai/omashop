@@ -317,7 +317,7 @@ pub fn format_stacks_text(stacks: Vec<omashop.model.Stack>, limit: u64) -> str {
         let st = stacks[i]
         b.push_str("${st.slug} — ${st.name}  ${st.total_formatted}")
         if !st.savings_formatted.is_empty() { b.push_str(" (save ${st.savings_formatted})") }
-        b.push_str("  (${st.pick_slugs.len()} picks)\n")
+        b.push_str("  (${st.item_count} picks)\n")
     }
     if total > shown {
         b.push_str("Showing ${shown} of ${total} stacks. Pass --limit ${total} to see all.\n")

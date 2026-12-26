@@ -50,6 +50,8 @@ pub struct Stack {
     pub total_formatted: str
     pub comparable_formatted: str
     pub savings_formatted: str
+    /// How many picks the stack has; `pick_slugs` holds only a preview until the full stack loads.
+    pub item_count: u64
     pub pick_slugs: Vec<str>
     pub pick_names: Vec<str>
 }
@@ -167,7 +169,11 @@ pub struct CheckoutSession {
 
 /// Formats minor currency units (cents) as a compact human price string.
 pub fn format_money(cents: u64, currency: str) -> str {
-    let whole = cents / 100u64
+    let units = cents / 100u64
+    let whole = if units < 1000u64 { "${units}" } else {
+        let rest = "${units % 1000u64}"
+        "${units / 1000u64},${std.text.repeat("0", 3u64 - rest.len())}${rest}"
+    }
     let frac = cents % 100u64
     let sym = if currency == "USD" || currency.is_empty() {
         "$"
@@ -281,19 +287,13 @@ pub fn to_lower_ascii(s: str) -> str {
     b.to_str() catch { _ => s.clone() }
 }
 
-/// Appends `?width=400` (or `&width=400`) to Shopify CDN URLs for crisp Retina gallery tiles.
-pub fn shopify_thumb_url(url: str) -> str {
-    if !url.starts_with("https://cdn.shopify.com/") {
-        return url.clone()
-    }
-    if url.contains("width=") {
-        return url.clone()
-    }
-    if url.contains("?") {
-        "${url}&width=400"
-    } else {
-        "${url}?width=400"
-    }
+/// `url` at `width` pixels on the Shopify CDN. Other hosts have one size, so the width goes in the
+/// fragment, which is never sent but keeps the sizes apart in the caches.
+pub fn image_url(url: str, width: u64) -> str {
+    let sep = if !url.starts_with("https://cdn.shopify.com/") || url.contains("width=") { "#" }
+        else if url.contains("?") { "&" }
+        else { "?" }
+    "${url}${sep}width=${width}"
 }
 
 /// Truncates a string to at most `max_chars` ASCII-safe display characters with `...`.
@@ -418,51 +418,61 @@ pub fn parse_picks_json(bytes: [u8]) -> Vec<Pick> {
 /// Parses `GET /api/v1/stacks` response JSON into `Vec<Stack>`.
 pub fn parse_stacks_json(bytes: [u8]) -> Vec<Stack> {
     let out: Vec<Stack> = []
-    let root = std.json.Cursor.new(bytes)
-    let arr = root.field("stacks") catch { _ => return out }
+    let arr = std.json.Cursor.new(bytes).field("stacks") catch { _ => return out }
     while (arr.next_elem() catch { _ => .None }) is .Some(item) {
-        let slug = item.str_or("slug", "") catch { _ => "" }
-        if slug.is_empty() { continue }
-        let pick_slugs: Vec<str> = []
-        let pick_names: Vec<str> = []
-        let picks_arr = item.opt_field("previewPicks") catch { _ => .None }
-        if picks_arr is .None {
-            picks_arr = item.opt_field("picks") catch { _ => .None }
-        }
-        if picks_arr is .Some(pc) {
-            let mut_pc = pc
-            while (mut_pc.next_elem() catch { _ => .None }) is .Some(pe) {
-                let ps = pe.str_or("slug", "") catch { _ => "" }
-                let pn = pe.str_or("name", ps.clone()) catch { _ => ps.clone() }
-                if !ps.is_empty() {
-                    pick_slugs.push(ps)
-                    pick_names.push(pn)
-                }
-            }
-        }
-        if pick_slugs.is_empty() {
-            if (item.opt_field("productSlugs") catch { _ => .None }) is .Some(psc) {
-                pick_slugs = parse_str_array(psc)
-            }
-        }
-        let total_cents = item.u64_or("totalPriceCents", 0u64) catch { _ => 0u64 }
-        let total_fmt = item.str_or("totalPriceFormatted", item.str_or("totalFormatted", format_money(total_cents, "USD")) catch { _ => format_money(total_cents, "USD") }) catch { _ => format_money(total_cents, "USD") }
-        let comp_fmt = item.str_or("comparableTotalFormatted", item.str_or("comparableFormatted", "") catch { _ => "" }) catch { _ => "" }
-        out.push(Stack {
-            slug: slug.clone()
-            name: item.str_or("name", slug.clone()) catch { _ => slug.clone() }
-            short_name: item.str_or("shortName", "") catch { _ => "" }
-            summary: item.str_or("summary", "") catch { _ => "" }
-            comparable_label: item.str_or("comparableLabel", "") catch { _ => "" }
-            total_cents
-            total_formatted: total_fmt
-            comparable_formatted: comp_fmt
-            savings_formatted: item.str_or("savingsFormatted", "") catch { _ => "" }
-            pick_slugs
-            pick_names
-        })
+        if parse_stack(item) is .Some(st) { out.push(st) }
     }
     out
+}
+
+/// Parses `GET /api/v1/stacks/<slug>`, which lists every pick.
+pub fn parse_stack_json(bytes: [u8]) -> Option<Stack> {
+    let item = std.json.Cursor.new(bytes).field("stack") catch { _ => return .None }
+    parse_stack(item)
+}
+
+priv fn parse_stack(item: std.json.Cursor) -> Option<Stack> {
+    let slug = item.str_or("slug", "") catch { _ => "" }
+    if slug.is_empty() { return .None }
+    let pick_slugs: Vec<str> = []
+    let pick_names: Vec<str> = []
+    let picks_arr = item.opt_field("previewPicks") catch { _ => .None }
+    if picks_arr is .None {
+        picks_arr = item.opt_field("picks") catch { _ => .None }
+    }
+    if picks_arr is .Some(pc) {
+        let mut_pc = pc
+        while (mut_pc.next_elem() catch { _ => .None }) is .Some(pe) {
+            let ps = pe.str_or("slug", "") catch { _ => "" }
+            let pn = pe.str_or("name", ps.clone()) catch { _ => ps.clone() }
+            if !ps.is_empty() {
+                pick_slugs.push(ps)
+                pick_names.push(pn)
+            }
+        }
+    }
+    if pick_slugs.is_empty() {
+        if (item.opt_field("productSlugs") catch { _ => .None }) is .Some(psc) {
+            pick_slugs = parse_str_array(psc)
+        }
+    }
+    let total_cents = item.u64_or("totalPriceCents", 0u64) catch { _ => 0u64 }
+    let total_fmt = item.str_or("totalPriceFormatted", item.str_or("totalFormatted", format_money(total_cents, "USD")) catch { _ => format_money(total_cents, "USD") }) catch { _ => format_money(total_cents, "USD") }
+    let comp_fmt = item.str_or("comparableTotalFormatted", item.str_or("comparableFormatted", "") catch { _ => "" }) catch { _ => "" }
+    .Some(Stack {
+        slug: slug.clone()
+        name: item.str_or("name", slug.clone()) catch { _ => slug.clone() }
+        short_name: item.str_or("shortName", "") catch { _ => "" }
+        summary: item.str_or("summary", "") catch { _ => "" }
+        comparable_label: item.str_or("comparableLabel", "") catch { _ => "" }
+        total_cents
+        total_formatted: total_fmt
+        comparable_formatted: comp_fmt
+        savings_formatted: item.str_or("savingsFormatted", "") catch { _ => "" }
+        item_count: item.u64_or("itemCount", pick_slugs.len()) catch { _ => pick_slugs.len() }
+        pick_slugs
+        pick_names
+    })
 }
 
 /// Parses `GET`/`POST /api/v1/search` and `GET /api/v1/compare` JSON responses.

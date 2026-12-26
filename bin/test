@@ -6,4 +6,9 @@ cd "$ROOT"
 if [ ! -d .blood/pkgs ]; then
   blood pkg fetch
 fi
-blood test omashop --engine vm "$@"
+blood test omashop.tests --engine vm "$@"
+# Input tests drive a headless window, which the VM cannot host.
+if [ "$(uname -s)" = "Linux" ]; then
+  bin/setup-wgpu
+  BLOOD_TEST_COHORT=0 LD_LIBRARY_PATH="$ROOT/vendor/ui/vendor/lib" blood test omashop.input_tests --engine native "$@"
+fi

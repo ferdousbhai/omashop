@@ -1,0 +1,115 @@
+namespace omashop.photo
+
+// Turns a merchant photo into a square gallery tile, off the GUI thread. White studio backgrounds
+// are multiplied into a softly tinted tile, so no photo shows as a white square on the page;
+// photos of a scene fill the tile, cropped.
+
+pub const TILE_PX: u64 = 640u64
+pub const HERO_PX: u64 = 1400u64
+
+/// The two ends of a tile's vertical wash, as sRGB bytes.
+@derive(Copy)
+pub struct Tint {
+    pub top: [u8; 3]
+    pub bottom: [u8; 3]
+}
+
+pub struct Job {
+    pub key: str
+    pub bytes: Vec<u8>
+    pub px: u64
+    pub tint: Tint
+}
+
+pub struct Photo {
+    pub key: str
+    pub w: u32
+    pub h: u32
+    pub pixels: Vec<u8>
+}
+
+priv fn rgb(c: ui.Color) -> [u8; 3] {
+    [ui.linear_to_srgb_u8(c.r), ui.linear_to_srgb_u8(c.g), ui.linear_to_srgb_u8(c.b)]
+}
+
+/// A pale wash of one of the theme's hues, the same one every time for `key`.
+pub fn tint_for(p: omashop.theme.Palette, key: str) -> Tint {
+    let hash: u64 = 7u64
+    for i in 0..key.len() { hash = (hash * 31u64 + key.byte(i).to_u64()) % 1000003u64 }
+    let hues = [p.accent, p.yellow, p.green, p.red, p.cyan]
+    let hue = hues[hash % 5u64]
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let paper = ui.Color.mix_srgb(white, p.bg, if p.light { 0.10 } else { 0.08 })
+    Tint { top: rgb(ui.Color.mix_srgb(paper, hue, 0.04)), bottom: rgb(ui.Color.mix_srgb(paper, hue, if p.light { 0.09 } else { 0.12 })) }
+}
+
+/// Mean colour of the photo's edge when most of it is near white, which marks a studio shot.
+priv fn studio_background(img: image.Image) -> Option<[u64; 3]> {
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let sum: [u64; 3] = [0u64, 0u64, 0u64]
+    let near: u64 = 0u64
+    let seen: u64 = 0u64
+    for i in 0..(2u64 * (w + h)) {
+        let (x, y) = if i < w { (i, 0u64) }
+            else if i < 2u64 * w { (i - w, h - 1u64) }
+            else if i < 2u64 * w + h { (0u64, i - 2u64 * w) }
+            else { (w - 1u64, i - 2u64 * w - h) }
+        let at = (y * w + x) * 4u64
+        seen += 1u64
+        if img.pixels[at] >= 236u8 && img.pixels[at + 1u64] >= 236u8 && img.pixels[at + 2u64] >= 236u8 {
+            near += 1u64
+            for c in 0..3u64 { sum[c] += img.pixels[at + c].to_u64() }
+        }
+    }
+    if near * 2u64 < seen { return .None }
+    .Some([sum[0u64] / near, sum[1u64] / near, sum[2u64] / near])
+}
+
+pub fn render(job: Job) -> Option<Photo> {
+    let raw = image.decode(job.bytes, image.Caps.default()) catch { _ => return .None }
+    if raw.w == 0u32 || raw.h == 0u32 { return .None }
+    let img = image.flatten_rgba(raw, 0xffffffu32) catch { _ => return .None }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let studio = studio_background(img)
+    // A studio shot fits inside the tile; a scene covers it.
+    let fit = if (w > h) == studio.is_some() { w } else { h }
+    let side = std.num.min(job.px, fit)
+    let sw = std.num.max(w * side / fit, 1u64)
+    let sh = std.num.max(h * side / fit, 1u64)
+    let scaled = if sw == w && sh == h { img } else { image.resize(img, sw.to_u32(), sh.to_u32()) catch { _ => return .None } }
+    let bg = studio ?? [255u64, 255u64, 255u64]
+    let pad_x = if side > sw { (side - sw) / 2u64 } else { 0u64 }
+    let pad_y = if side > sh { (side - sh) / 2u64 } else { 0u64 }
+    let crop_x = if sw > side { (sw - side) / 2u64 } else { 0u64 }
+    let crop_y = if sh > side { (sh - side) / 2u64 } else { 0u64 }
+    let out: Vec<u8> = Vec.with_capacity(side * side * 4u64)
+    for y in 0..side {
+        let tile: [u64; 3] = [0u64, 0u64, 0u64]
+        for c in 0..3u64 {
+            tile[c] = (job.tint.top[c].to_u64() * (side - y) + job.tint.bottom[c].to_u64() * y) / side
+        }
+        for x in 0..side {
+            let inside = x >= pad_x && x < pad_x + sw && y >= pad_y && y < pad_y + sh
+            let at = if inside { ((y - pad_y + crop_y) * sw + (x - pad_x + crop_x)) * 4u64 } else { 0u64 }
+            for c in 0..3u64 {
+                let v = if studio is .None { scaled.pixels[at + c].to_u64() }
+                    else if inside { tile[c] * std.num.min(scaled.pixels[at + c].to_u64(), bg[c]) / bg[c] }
+                    else { tile[c] }
+                out.push(v.to_u8())
+            }
+            out.push(255u8)
+        }
+    }
+    .Some(Photo { key: job.key.clone(), w: side.to_u32(), h: side.to_u32(), pixels: out })
+}
+
+/// Renders jobs until the queue closes. An unreadable photo comes back without pixels.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Photo>) {
+    loop {
+        let job = jobs.recv() catch { _ => return }
+        let photo = render(job) ?? Photo { key: job.key.clone(), w: 0u32, h: 0u32, pixels: [] }
+        let _ = done.try_send(move photo)
+    }
+}

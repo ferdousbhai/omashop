@@ -18,7 +18,6 @@ green = "#9ece6a"
     let dp = omashop.theme.parse_colors_toml(dark_toml, 0.0)
     assert !dp.light
     assert dp.radius == 0.0
-    assert dp.small_radius() == 0.0
 
     let light_toml = """
 mode = "light"
@@ -29,17 +28,16 @@ foreground = "#4c4f69"
     let lp = omashop.theme.parse_colors_toml(light_toml, 8.0)
     assert lp.light
     assert lp.radius == 8.0
-    assert lp.small_radius() == 4.0
 }
 
-test "format_money and extract_host and url_encode and shopify_thumb_url work cleanly" {
+test "format_money and extract_host and url_encode and image_url work cleanly" {
     assert omashop.model.format_money(2995u64, "USD") == "$29.95"
     assert omashop.model.format_money(4000u64, "USD") == "$40"
     assert omashop.model.format_money(8005u64, "CAD") == "CA$80.05"
     assert omashop.model.extract_host("https://store.example.com/cart/1:1?shcgid=1") == "store.example.com"
     assert omashop.model.url_encode("rain jacket & coat") == "rain%20jacket%20%26%20coat"
-    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg") == "https://cdn.shopify.com/s/files/1/a.jpg?width=400"
-    assert omashop.model.shopify_thumb_url("https://cdn.shopify.com/s/files/1/a.jpg?v=1") == "https://cdn.shopify.com/s/files/1/a.jpg?v=1&width=400"
+    assert omashop.model.image_url("https://cdn.shopify.com/s/files/1/a.jpg", 400u64) == "https://cdn.shopify.com/s/files/1/a.jpg?width=400"
+    assert omashop.model.image_url("https://cdn.shopify.com/s/files/1/a.jpg?v=1", 400u64) == "https://cdn.shopify.com/s/files/1/a.jpg?v=1&width=400"
     assert omashop.model.truncate_label("Short", 10u64) == "Short"
     assert omashop.model.truncate_label("Very Long Product Title", 12u64) == "Very Long..."
 }
@@ -112,7 +110,7 @@ test "cache enforces <=480s offer TTL ceiling" {
 test "reducer filters curated picks, manages bag quantities, and blocks double checkout submit" {
     let s = omashop.state.AppState.new("https://upgraded.living", omashop.theme.Palette.default_dark())
     let sample = r#"{"picks":[{"slug":"p1","category":"sleep","categoryLabel":"Sleep","slot":"mask","name":"Blackout Mask","brand":"Manta","evidenceGrade":"A","unitCostLabel":"$35 once","priceCents":3500,"priceFormatted":"$35","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Manta","buyChannel":"shopify-ucp","buyUrl":"https://manta.com/p/mask","checkoutUrl":"https://manta.com/cart/1:1","isDirectShopifyLink":true,"verdict":"Zero eye pressure.","shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1"},{"slug":"p2","category":"kitchen","categoryLabel":"Kitchen","slot":"kettle","name":"Steel Kettle","brand":"Fellow","evidenceGrade":"B","unitCostLabel":"$99 once","priceCents":9900,"priceFormatted":"$99","currency":"USD","available":true,"priceSource":"reference","merchantName":"Fellow","buyChannel":"affiliate","buyUrl":"https://upgraded.living/go/p2","isDirectShopifyLink":false,"verdict":"Stainless interior."}]}"#
-    let _ = s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(sample)), "test")
+    s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(sample)))
     assert s.filtered_indices.len() == 2u64
 
     let _ = omashop.state.reduce(mut s, .SelectCategory { index: 1u64 })
@@ -273,7 +271,7 @@ test "watchlist JSON roundtrip and price drop / target / restock / order status 
 test "reducer toggles watchlist and preserves visual image across filter changes" {
     let s = omashop.state.AppState.new("https://upgraded.living", omashop.theme.Palette.default_dark())
     let sample = r#"{"picks":[{"slug":"p1","category":"sleep","categoryLabel":"Sleep","slot":"mask","name":"Blackout Mask","brand":"Manta","evidenceGrade":"A","unitCostLabel":"$35 once","priceCents":3500,"priceFormatted":"$35","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Manta","buyChannel":"shopify-ucp","buyUrl":"https://manta.com/p/mask","checkoutUrl":"https://manta.com/cart/1:1","isDirectShopifyLink":true,"verdict":"Zero eye pressure.","shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1"}]}"#
-    let _ = s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(sample)), "test")
+    s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(sample)))
 
     let fx_w1 = omashop.state.reduce(mut s, .ToggleWatchSelected)
     assert s.watchlist.len() == 1u64
@@ -392,4 +390,15 @@ test "bundled skill matches docs/skills/omashop/SKILL.md and documents Quick Ref
     assert omashop.cli.BUNDLED_SKILL.contains("omashop orders")
     assert omashop.cli.BUNDLED_SKILL.contains("omashop account")
     assert omashop.cli.BUNDLED_SKILL.contains("shop account login")
+}
+
+test "every theme's quiet text reads on its background" {
+    for bg in ["#1a1b26", "#282828", "#eff1f5"] {
+        let light = bg == "#eff1f5"
+        let mode = if light { "light" } else { "dark" }
+        let fg = if light { "#4c4f69" } else { "#c0caf5" }
+        let p = omashop.theme.parse_colors_toml("mode = \"${mode}\"\nbackground = \"${bg}\"\nforeground = \"${fg}\"\nyellow = \"#e0af68\"\n", 0.0)
+        assert omashop.theme.contrast(p.muted, p.bg) >= 4.5
+        assert omashop.theme.contrast(p.yellow_text, p.bg) >= 4.5
+    }
 }

@@ -20,7 +20,8 @@ Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulk
 
 2. **Audited TLS Only (Never `pkg/tls`)**:
    - Blood's `pkg/tls` / `pkg/http/tls` are unaudited pre-alpha. All HTTPS traffic (`upgraded.living` API and `cdn.shopify.com` thumbnails) runs through `csrc/omashop_ffi.c` linking Arch's audited system `libcurl.so.4`.
-   - Background HTTP, image downloads, and `shop` CLI subprocesses run on a 2-thread pthread pool waking `ui.app.Runner` via `eventfd` (`r.sh.fd`) so the Vulkan GUI thread never blocks or polls.
+   - Background HTTP, image downloads, and `shop` CLI subprocesses run on a 6-thread pthread pool waking `ui.app.Runner` via `eventfd` (`r.sh.fd`) so the Vulkan GUI thread never blocks.
+   - Photos are decoded, resized and tinted by three `src/photo.blood` tasks. The runner requests only those on or near the screen (`settle` in `src/app_runner.blood`) and polls for finished ones only while some are being rendered.
 
 3. **Native Shop CLI Integration (`src/shop_cli.blood`)**:
    - Uses `@shopify/shop` (`shop`) for buyer-owned actions: `account` / `account login` / `account logout`, `order search`, `catalog get` (live variant/size/color options), per-merchant bags, and `checkout create` / `complete`.
@@ -35,7 +36,7 @@ Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulk
 ## Commands
 
 ```sh
-bin/test                                      # Blood unit tests (offline)
+bin/test                                      # Blood unit tests, then headless input tests (Linux)
 bin/build                                     # setup wgpu-native, blood check, build/omashop
 bin/run --headless-render out.png --frames 2  # offscreen Vulkan render check
 bin/run picks --json                          # headless CLI

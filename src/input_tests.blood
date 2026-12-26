@@ -1,0 +1,108 @@
+namespace omashop.input_tests
+
+// Real key and pointer input to a headless window. These need the native engine (`bin/test` runs them so).
+
+priv fn draw_app(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) {
+    let nav = omashop.view.Nav {}
+    omashop.view.draw(s, mut v, mut nav)
+}
+
+priv fn on_app(mut s: omashop.state.AppState, move msg: omashop.state.Msg, move cmds: ui.Cmds<omashop.state.Msg>) -> ui.Cmds<omashop.state.Msg> {
+    let _ = omashop.state.reduce(mut s, move msg)
+    cmds
+}
+
+priv fn sample_pick(slug: str, available: bool) -> str {
+    "{\"slug\":\"${slug}\",\"category\":\"sleep\",\"name\":\"Pick ${slug}\",\"brand\":\"Manta\",\"unitCostLabel\":\"$35 once\",\"valueNote\":\"Zero eye pressure\",\"priceCents\":3500,\"priceFormatted\":\"$35\",\"currency\":\"USD\",\"available\":${available},\"merchantName\":\"Manta\",\"buyChannel\":\"shopify-ucp\",\"buyUrl\":\"https://manta.com/p/${slug}\",\"checkoutUrl\":\"https://manta.com/cart/1:1\",\"shopifyProductId\":\"gid://shopify/Product/1\",\"shopifyVariantId\":\"gid://shopify/ProductVariant/1\"}"
+}
+
+/// Seven picks (two rows at 1280 wide), the last out of stock, and one stack of three with one previewed.
+priv fn sample_app() -> omashop.state.AppState {
+    let s = omashop.state.AppState.new("https://upgraded.living", omashop.theme.Palette.default_dark())
+    let picks: Vec<str> = []
+    for i in 0..7u64 { picks.push(sample_pick("p${i}", i < 6u64)) }
+    let json = "{\"picks\":[${std.text.join(picks, ",")}]}"
+    s.apply_picks(omashop.model.parse_picks_json(std.bytes.of_str(json)))
+    let stacks = r#"{"stacks":[{"slug":"rest","name":"Rest","itemCount":3,"previewPicks":[{"slug":"p1","name":"Pick p1"}]}]}"#
+    s.apply_stacks(omashop.model.parse_stacks_json(std.bytes.of_str(stacks)))
+    s
+}
+
+test "keyboard: arrows select, Enter opens, left and right step, Escape returns to the selection" {
+    let s = sample_app()
+    let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    for key in [ui.KeyIn.Right, ui.KeyIn.Down] { w.input_with(mut s, ui.Input.Key { key }, draw_app, on_app) }
+    assert s.selected_pick_pos == 5u64 && !s.viewing
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Up }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Right }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Right }, draw_app, on_app)
+    // The second row has no fourth column, so Down lands on the last pick.
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Down }, draw_app, on_app)
+    assert s.selected_pick_pos == 6u64
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw_app, on_app)
+    assert s.viewing
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Left }, draw_app, on_app)
+    assert s.viewing && s.selected_pick_pos == 5u64
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw_app, on_app)
+    assert !s.viewing && s.selected_pick_pos == 5u64
+}
+
+test "keyboard: Enter in the search field runs the query, then opens the selected offer" {
+    let s = sample_app()
+    s.tab = .Search
+    s.search_query = "kettle"
+    let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    let field = ui.key("root").child("shell").child("header").child("find").child("query")
+    assert w.slab.shown.find(field).is_some()
+    w.input_with(mut s, ui.Input.Focus { id: field }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw_app, on_app)
+    assert s.loading_search && !s.viewing
+    s.apply_search(omashop.model.parse_search_json(std.bytes.of_str(r#"{"offers":[{"title":"Kettle","priceCents":9900,"currency":"USD","available":true,"merchantName":"Fellow","productUrl":"https://fellow.example.com/p"}]}"#)), false)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw_app, on_app)
+    assert s.viewing
+}
+
+test "mouse: clicking a card opens it, and a focused button keeps its own Enter" {
+    let s = sample_app()
+    let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    let header = ui.key("root").child("shell").child("header")
+    w.input_with(mut s, ui.Input.Focus { id: header.child("bag") }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw_app, on_app)
+    assert s.overlay == .Bag && !s.viewing
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw_app, on_app)
+    assert s.overlay == .None
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    w.input_with(mut s, ui.Input.Down { x: 500.0, y: 250.0 }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Up { x: 500.0, y: 250.0 }, draw_app, on_app)
+    assert s.viewing && s.selected_pick_pos == 1u64
+}
+
+test "stacks report their full count, fetch the full list, and step back one level at a time" {
+    let s = sample_app()
+    assert s.stacks[0u64].item_count == 3u64
+    let fx = omashop.state.reduce(mut s, .OpenSlug { slug: "rest" })
+    assert s.open_stack_index() == .Some(0u64)
+    assert fx.len() == 1u64 && fx[0u64] is .FetchStack { .. }
+    let full = r#"{"stack":{"slug":"rest","name":"Rest","itemCount":3,"picks":[{"slug":"p1","name":"a"},{"slug":"p2","name":"b"},{"slug":"p6","name":"c"}]}}"#
+    if omashop.model.parse_stack_json(std.bytes.of_str(full)) is .Some(st) { s.apply_stack(st) }
+    assert s.cursor().1 == 3u64
+    let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    for key in [ui.KeyIn.Right, ui.KeyIn.Right, ui.KeyIn.Enter] { w.input_with(mut s, ui.Input.Key { key }, draw_app, on_app) }
+    assert s.viewing
+    let .Some(it) = s.selected_item() else { assert false; return }
+    assert it.slug == "p6" && !it.offer.available
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw_app, on_app)
+    assert !s.viewing && s.stack_open
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw_app, on_app)
+    assert !s.stack_open && s.tab == .Stacks
+}

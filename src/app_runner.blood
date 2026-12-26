@@ -3,15 +3,11 @@ namespace omashop.runner
 // Custom `ui.app.Runner` event loop integrating:
 // - Instant frame-1 render from local disk cache (`~/.cache/omashop/`)
 // - Non-blocking `libcurl.so.4` + `shop` CLI background workers woke via `eventfd` (`r.sh.fd`)
-// - Pure-Blood `pkg/image` Lanczos thumbnail decoding + Vulkan GPU texture upload (`Window.upload_image`)
+// - Photos on or near the screen, decoded by `omashop.photo` workers and uploaded to the GPU
 // - Offscreen `--headless-render <png>` mode for automated visual QA.
 
-struct PendingImage {
-    url: str
-    w: u32
-    h: u32
-    pixels: Vec<u8>
-}
+/// Photos kept on the GPU before the oldest ones off screen are released.
+priv const MAX_PHOTOS: u64 = 72u64
 
 struct JobMeta {
     job_id: u64
@@ -57,22 +53,6 @@ priv fn build_search_url(base: str, query: str, like_id: str, country: str, curr
     b.to_str() catch { _ => "${base}/api/v1/compare?q=${omashop.model.url_encode(query)}" }
 }
 
-priv fn decode_thumb(bytes: [u8]) -> Option<PendingImage> {
-    let img = image.decode(bytes, image.Caps.default()) catch { _ => return .None }
-    if img.w == 0u32 || img.h == 0u32 { return .None }
-    let target: u32 = 320u32
-    let resized = if img.w > target || img.h > target {
-        let out_w = if img.w >= img.h { target } else { ((img.w.to_u64() * target.to_u64()) / img.h.to_u64()).to_u32() }
-        let out_h = if img.h >= img.w { target } else { ((img.h.to_u64() * target.to_u64()) / img.w.to_u64()).to_u32() }
-        let w2 = if out_w == 0u32 { 1u32 } else { out_w }
-        let h2 = if out_h == 0u32 { 1u32 } else { out_h }
-        image.resize(img, w2, h2) catch { _ => img }
-    } else {
-        img
-    }
-    .Some(PendingImage { url: "", w: resized.w, h: resized.h, pixels: resized.pixels })
-}
-
 priv fn build_lookup_body(ids: Vec<str>, country: str) -> str {
     let b = std.bytes.Bytes.new()
     b.push_str("{\"country\":")
@@ -87,18 +67,123 @@ priv fn build_lookup_body(ids: Vec<str>, country: str) -> str {
     b.to_str() catch { _ => "{\"ids\":[]}" }
 }
 
+/// The photo pipeline: jobs go out to the render workers, finished photos wait for the next draw.
+struct Photos {
+    ready: Vec<omashop.photo.Photo> = []
+    rendering: u64 = 0u64
+}
+
+priv fn Photos.submit(mut ph: Photos, todo: std.sync.Channel<omashop.photo.Job>, p: omashop.theme.Palette, key: str, bytes: Vec<u8>) {
+    let px = if key.ends_with("width=${omashop.photo.HERO_PX}") { omashop.photo.HERO_PX } else { omashop.photo.TILE_PX }
+    // The hue comes from the photo, not the size, so the large view keeps the tile's colour.
+    let cut = key.find("width=") catch { _ => key.len() }
+    let _ = todo.try_send(omashop.photo.Job { key: key.clone(), bytes: bytes.clone(), px, tint: omashop.photo.tint_for(p, key[0u64..cut]) })
+    ph.rendering += 1u64
+}
+
+priv fn Photos.collect(mut ph: Photos, done: std.sync.Channel<omashop.photo.Photo>) {
+    while done.try_recv() is .Ok(photo) {
+        ph.rendering -= 1u64
+        if photo.w > 0u32 { ph.ready.push(move photo) }
+    }
+}
+
+/// After a frame is laid out: scrolls as asked, requests the photos on or near the screen and
+/// releases the ones far from it. True when another frame should follow at once.
+priv fn settle(
+    mut r: ui.app.Runner<ui.app.Main, omashop.state.Msg>,
+    mut s: omashop.state.AppState,
+    mut nav: omashop.view.Nav,
+    mut next_job_id: u64,
+    mut jobs: Map<u64, JobMeta>,
+    mut photos: Photos,
+    todo: std.sync.Channel<omashop.photo.Job>,
+    done: std.sync.Channel<omashop.photo.Photo>,
+    sync: bool,
+) -> bool needs { ui.WindowHost, omashop.net.RawNet, std.sys.Env, std.sys.Fs } {
+    let .Some(slot) = r.find_slot(ui.app.MAIN) else { return false }
+    let leased = r.take_slot(slot)
+    let .Some(lw) = move leased else { return false }
+    defer r.restore_slot(slot, move lw)
+    let again = false
+    let now = lw.session.scene.shown_ns
+    let typing = !nav.field.is_none() && lw.session.scene.focused() == nav.field
+    if typing != s.typing {
+        s.typing = typing
+        again = true
+    }
+    if nav.reveal && !typing && lw.session.scene.rect_of(nav.selected).is_some() {
+        if lw.session.scene.eph.focus_to(nav.selected) { again = true }
+    }
+    if lw.session.scene.rect_of(nav.scroll) is .Some(view) {
+        let dy = s.scroll_by
+        s.scroll_by = 0.0
+        if nav.reveal && lw.session.scene.rect_of(nav.selected) is .Some(sel) {
+            nav.reveal = false
+            s.reveal = false
+            if nav.first_row && !s.viewing { dy = -100000.0 }
+            else if sel.y < view.y { dy = sel.y - view.y }
+            else if sel.y + sel.h > view.y + view.h { dy = std.num.min(sel.y - view.y, sel.y + sel.h - view.y - view.h) }
+        }
+        if dy != 0.0 && lw.session.scene.scroll_range(view.x + view.w / 2.0, view.y + view.h / 2.0) is .Some(range) {
+            if lw.session.scene.eph.scroll_by(nav.scroll, dy, range.most, now) { again = true }
+        }
+    }
+    let vh = lw.session.scene.vp().h
+    let wanted: Set<str> = Set.new()
+    for ph in nav.photos {
+        let .Some(at) = lw.session.scene.rect_of(ph.id) else { continue }
+        if at.y > vh * 1.6 || at.y + at.h < -0.6 * vh { continue }
+        let _ = wanted.insert(ph.key.clone())
+        if !s.image_requested.insert(ph.key.clone()) { continue }
+        let cached = omashop.cache.load_image_bytes(ph.key)
+        if cached is .None && sync {
+            let resp = omashop.net.get_sync(ph.key, 8000u64) catch { _ => continue }
+            if resp.status != 200i64 { continue }
+            omashop.cache.save_image_bytes(ph.key, resp.body)
+            cached = .Some(resp.body)
+        }
+        if cached is .Some(bytes) {
+            photos.submit(todo, s.palette, ph.key, bytes)
+        } else {
+            next_job_id += 1u64
+            jobs.insert(next_job_id, JobMeta { job_id: next_job_id, tag: ph.key.clone(), extra: "", append: false })
+            let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_IMAGE, ph.key, 12000u64)
+        }
+    }
+    if sync {
+        while photos.rendering > 0u64 {
+            let photo = done.recv() catch { _ => break }
+            photos.rendering -= 1u64
+            if photo.w > 0u32 { photos.ready.push(move photo) }
+        }
+    }
+    let old: Vec<str> = []
+    for key in s.image_ids.keys_view() {
+        let hero = key.ends_with("width=${omashop.photo.HERO_PX}")
+        if key != omashop.view.QUERY_PHOTO && !wanted.contains(key) && (hero || s.image_ids.len() - old.len() > MAX_PHOTOS) {
+            old.push(key.clone())
+        }
+    }
+    for key in old {
+        if s.image_ids.shift_remove(key) is .Some(id) { lw.sh.release_image(id) }
+        let _ = s.image_requested.remove(key)
+    }
+    if !photos.ready.is_empty() { again = true }
+    if again { lw.session.invalidate() }
+    again
+}
+
 priv fn dispatch_effects(
     mut s: omashop.state.AppState,
     fx: Vec<omashop.state.AppEffect>,
     mut next_job_id: u64,
     mut jobs: Map<u64, JobMeta>,
-    mut ready_imgs: Vec<PendingImage>,
     mut quit_flag: bool,
 ) needs { omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process } {
     for eff in fx {
         match eff {
             .Quit => quit_flag = true
-            .ReloadTheme => s.palette = omashop.theme.load_live()
             .OpenBrowser { url } => {
                 let _ = omashop.net.open_browser(url)
             }
@@ -116,6 +201,11 @@ priv fn dispatch_effects(
                 next_job_id += 1u64
                 let url = "${s.api_base}/api/v1/stacks?country=${omashop.model.url_encode(country)}&via=omashop"
                 let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_STACKS, url, 15000u64)
+            }
+            .FetchStack { slug, country } => {
+                next_job_id += 1u64
+                let url = "${s.api_base}/api/v1/stacks/${omashop.model.url_encode(slug)}?country=${omashop.model.url_encode(country)}&via=omashop"
+                let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_STACK, url, 15000u64)
             }
             .FetchSearch { query, like_id, country, currency, max_price_cents, animal_free, sort, cursor, append } => {
                 next_job_id += 1u64
@@ -178,20 +268,6 @@ priv fn dispatch_effects(
                 let url = "${s.api_base}/api/v1/compare?q=${omashop.model.url_encode(query)}&country=${omashop.model.url_encode(country)}&limit=8"
                 let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_COMPARE, url, 15000u64)
             }
-            .FetchImage { url } => {
-                // Fast disk cache hit avoids network completely
-                if omashop.cache.load_image_bytes(url) is .Some(cached_bytes) {
-                    if decode_thumb(cached_bytes) is .Some(pi) {
-                        pi.url = url.clone()
-                        ready_imgs.push(move pi)
-                        continue
-                    }
-                }
-                next_job_id += 1u64
-                jobs.insert(next_job_id, JobMeta { job_id: next_job_id, tag: url.clone(), extra: "", append: false })
-                let fetch_url = omashop.model.shopify_thumb_url(url)
-                let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_IMAGE, fetch_url, 12000u64)
-            }
             .FetchShopAccount => {
                 next_job_id += 1u64
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_ACCOUNT, omashop.shop.argv_account(), 15000u64)
@@ -235,11 +311,19 @@ priv fn dispatch_effects(
     }
 }
 
+/// Opens the slug the app was launched with once the catalog it belongs to has arrived.
+priv fn open_pending(mut s: omashop.state.AppState, mut fx: Vec<omashop.state.AppEffect>) {
+    if s.pending_slug.is_empty() { return }
+    let slug = std.mem.take(mut s.pending_slug)
+    for f in omashop.state.reduce(mut s, .OpenSlug { slug }) { fx.push(f.clone()) }
+}
+
 priv fn drain_worker_results(
     mut s: omashop.state.AppState,
     mut next_job_id: u64,
     mut jobs: Map<u64, JobMeta>,
-    mut ready_imgs: Vec<PendingImage>,
+    mut photos: Photos,
+    todo: std.sync.Channel<omashop.photo.Job>,
     mut quit_flag: bool,
     allow_notify: bool,
 ) -> bool needs { omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -252,7 +336,8 @@ priv fn drain_worker_results(
                 let now_s = omashop.net.now_unix_secs()
                 omashop.cache.save_json("picks", res.body, now_s)
                 let picks = omashop.model.parse_picks_json(res.body)
-                let fx = s.apply_picks(move picks, "live")
+                let fx: Vec<omashop.state.AppEffect> = []
+                s.apply_picks(move picks)
                 if !s.watchlist.is_empty() {
                     let empty_offers: Vec<omashop.model.SearchOffer> = []
                     let new_ev = omashop.alerts.diff_watchlist(mut s.watchlist, s.picks, empty_offers, now_s)
@@ -269,7 +354,8 @@ priv fn drain_worker_results(
                     }
                 }
                 s.checking_watchlist = false
-                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                open_pending(mut s, mut fx)
+                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
             } else {
                 s.loading_picks = false
                 s.checking_watchlist = false
@@ -281,15 +367,23 @@ priv fn drain_worker_results(
             if res.status == 200i64 && !res.body.is_empty() {
                 omashop.cache.save_json("stacks", res.body, omashop.net.now_unix_secs())
                 s.apply_stacks(omashop.model.parse_stacks_json(res.body))
+                let fx: Vec<omashop.state.AppEffect> = []
+                if !s.loading_picks { open_pending(mut s, mut fx) }
+                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
             } else {
                 s.loading_stacks = false
+            }
+        } else if res.kind == omashop.net.JOB_STACK {
+            if res.status == 200i64 && omashop.model.parse_stack_json(res.body) is .Some(full) {
+                s.apply_stack(move full)
+            } else {
+                s.error_banner = "Could not load the full stack"
             }
         } else if res.kind == omashop.net.JOB_SEARCH {
             if res.status == 200i64 && !res.body.is_empty() {
                 let append = if meta is .Some(m) { m.append } else { false }
                 let sr = omashop.model.parse_search_json(res.body)
-                let fx = s.apply_search(move sr, append)
-                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                s.apply_search(move sr, append)
             } else if res.status == 404i64 {
                 // Graceful fallback to /api/v1/compare if /api/v1/search is not deployed yet
                 if meta is .Some(m) {
@@ -315,17 +409,14 @@ priv fn drain_worker_results(
             if res.status == 200i64 && !res.body.is_empty() {
                 if meta is .Some(m) {
                     omashop.cache.save_image_bytes(m.tag, res.body)
-                    if decode_thumb(res.body) is .Some(pi) {
-                        pi.url = m.tag
-                        ready_imgs.push(move pi)
-                    }
+                    photos.submit(todo, s.palette, m.tag, res.body)
                 }
             }
         } else if res.kind == omashop.net.JOB_SHOP_ACCOUNT {
             if !res.body.is_empty() {
                 let acc = omashop.model.parse_shop_account_json(res.body)
                 let fx = s.apply_account(move acc)
-                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
             } else {
                 s.loading_account = false
             }
@@ -334,10 +425,10 @@ priv fn drain_worker_results(
             let lp = omashop.model.parse_shop_login_json(res.body)
             if lp.signed_in {
                 s.login_pending = .None
-                s.status_line = "Connected to Shop!"
+                s.status_line = "Connected to Shop"
                 s.loading_account = true
                 let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchShopAccount]
-                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
             } else {
                 s.status_line = lp.message.clone()
                 s.login_pending = .Some(lp)
@@ -363,10 +454,9 @@ priv fn drain_worker_results(
                     for ev in new_ev {
                         fx.push(omashop.state.AppEffect.SendNotification { title: ev.title.clone(), body: ev.body.clone() })
                     }
-                    dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                    dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
                 }
             }
-            s.status_line = "${s.orders.len()} Shop order(s)"
         } else if res.kind == omashop.net.JOB_WATCH_LOOKUP {
             s.checking_watchlist = false
             let now_s = omashop.net.now_unix_secs()
@@ -386,32 +476,31 @@ priv fn drain_worker_results(
                     for ev in new_ev {
                         fx.push(omashop.state.AppEffect.SendNotification { title: ev.title.clone(), body: ev.body.clone() })
                     }
-                    dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                    dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
                 }
-                s.status_line = "Watchlist checked: ${new_ev.len()} new alert(s)!"
+                s.status_line = "${new_ev.len()} new alerts"
             } else {
-                s.status_line = "Checked ${s.watchlist.len()} watched item(s) (no price/stock changes)"
+                s.status_line = "No price or stock changes"
             }
         } else if res.kind == omashop.net.JOB_CLIPBOARD_IMAGE || res.kind == omashop.net.JOB_SNIP_IMAGE {
             s.capturing_image = false
             if res.status != 0i64 || res.body.is_empty() {
                 s.error_banner = if res.kind == omashop.net.JOB_SNIP_IMAGE {
-                    "Screen snip cancelled (or grim/slurp unavailable)"
+                    "Screen snip cancelled, or grim and slurp are not installed"
                 } else {
-                    "No image found on Wayland clipboard (copy an image first or click Snip)"
+                    "No image on the clipboard. Copy one first, or snip the screen."
                 }
-                s.status_line = "Visual search cancelled"
+                s.status_line = ""
             } else {
                 match omashop.alerts.prepare_visual_query_image(res.body) {
                     .Ok(prep) => {
-                        let kb = if prep.jpeg_bytes_len >= 1024u64 { prep.jpeg_bytes_len / 1024u64 } else { 1u64 }
                         let src_lbl = if res.kind == omashop.net.JOB_SNIP_IMAGE {
-                            "Screen snip (${kb} KB JPEG)"
+                            "your screen snip"
                         } else {
-                            "Clipboard image (${kb} KB JPEG)"
+                            "your photo"
                         }
-                        ready_imgs.push(PendingImage {
-                            url: "__visual_query__"
+                        photos.ready.push(omashop.photo.Photo {
+                            key: omashop.view.QUERY_PHOTO
                             w: prep.preview_w
                             h: prep.preview_h
                             pixels: prep.preview_rgba
@@ -422,9 +511,8 @@ priv fn drain_worker_results(
                         s.search_image_mime = prep.content_type
                         s.search_image_b64 = prep.base64_data
                         s.search_image_label = src_lbl
-                        s.search_image_preview_key = "__visual_query__"
+                        s.search_image_preview_key = omashop.view.QUERY_PHOTO
                         s.loading_search = true
-                        s.status_line = "Searching Shopify Global Catalog visually..."
                         let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchVisualSearch {
                             query: s.search_query.trim()
                             image_mime: s.search_image_mime.clone()
@@ -437,7 +525,7 @@ priv fn drain_worker_results(
                             cursor: ""
                             append: false
                         }]
-                        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
                     }
                     .Err(err) => {
                         s.error_banner = "Visual search image error: ${err}"
@@ -450,7 +538,7 @@ priv fn drain_worker_results(
             s.loading_variants = false
             s.variants = omashop.model.parse_shop_product_variants_json(res.body)
             s.selected_variant_idx = 0u64
-            s.status_line = "${s.variants.len()} live variant option(s)"
+            if s.variants.is_empty() { s.status_line = "This product has no other options" }
         } else if res.kind == omashop.net.JOB_SHOP_CHECKOUT_CREATE || res.kind == omashop.net.JOB_SHOP_CHECKOUT_COMPLETE {
             s.loading_checkout = false
             s.checkout_submitting = false
@@ -461,7 +549,7 @@ priv fn drain_worker_results(
                 s.status_line = "Order confirmed (${co.order_id})"
                 // Refresh orders list in background
                 let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchShopOrders { query: "", activity: "all" }]
-                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
             }
             s.checkout = .Some(co)
         }
@@ -479,6 +567,38 @@ pub fn run_gui(
     win_w: f32,
     win_h: f32,
 ) -> u8 needs {
+    ui.WindowHost, omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks
+} {
+    let todo: std.sync.Channel<omashop.photo.Job> = std.sync.Channel.new(0u64)
+    let done: std.sync.Channel<omashop.photo.Photo> = std.sync.Channel.new(0u64)
+    let rc: u8 = 0u8
+    scope {
+        let a = fork { omashop.photo.work(todo, done) }
+        let b = fork { omashop.photo.work(todo, done) }
+        let c = fork { omashop.photo.work(todo, done) }
+        rc = run_loop(initial_slug, initial_tab, initial_overlay, initial_query, initial_visual_image, sync_bootstrap, win_w, win_h, todo, done)
+        todo.close()
+        a.join()
+        b.join()
+        c.join()
+    }
+    std.sync.Channel.release(move todo)
+    std.sync.Channel.release(move done)
+    rc
+}
+
+priv fn run_loop(
+    initial_slug: str,
+    initial_tab: omashop.state.Tab,
+    initial_overlay: omashop.state.Overlay,
+    initial_query: str,
+    initial_visual_image: str,
+    sync_bootstrap: bool,
+    win_w: f32,
+    win_h: f32,
+    todo: std.sync.Channel<omashop.photo.Job>,
+    done: std.sync.Channel<omashop.photo.Photo>,
+) -> u8 needs {
     ui.WindowHost, omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
     let api_base = std.sys.Env.var("OMASHOP_API_BASE") ?? omashop.state.DEFAULT_API_BASE
@@ -495,8 +615,9 @@ pub fn run_gui(
     defer omashop.net.bg_shutdown()
 
     let next_job_id: u64 = 0u64
+    let nav = omashop.view.Nav {}
+    let photos = Photos {}
     let jobs: Map<u64, JobMeta> = Map.new()
-    let ready_imgs: Vec<PendingImage> = []
     let quit_flag = false
 
     // Instant startup: load cached curated catalog + stacks before frame 1
@@ -505,9 +626,7 @@ pub fn run_gui(
     if omashop.cache.load_json("picks", now_s, omashop.cache.OFFER_TTL_SECS) is .Some(cached) {
         let picks = omashop.model.parse_picks_json(cached.bytes)
         if !picks.is_empty() {
-            let note = if cached.fresh { "cached ${cached.age_secs}s" } else { "cached, refreshing" }
-            let fx = s.apply_picks(move picks, note)
-            dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+            s.apply_picks(move picks)
             if cached.fresh { need_live_picks = false }
         }
     }
@@ -521,7 +640,7 @@ pub fn run_gui(
         if resp.status == 200i64 && !resp.body.is_empty() {
             omashop.cache.save_json("picks", resp.body, now_s)
             let picks = omashop.model.parse_picks_json(resp.body)
-            let _ = s.apply_picks(move picks, "live")
+            s.apply_picks(move picks)
             need_live_picks = false
         }
     }
@@ -537,17 +656,16 @@ pub fn run_gui(
         s.tab = .Search
         let raw_img = std.sys.Fs.read(initial_visual_image) catch { _ => [] }
         if omashop.alerts.prepare_visual_query_image(raw_img) is .Ok(prep) {
-            let kb = if prep.jpeg_bytes_len >= 1024u64 { prep.jpeg_bytes_len / 1024u64 } else { 1u64 }
-            ready_imgs.push(PendingImage {
-                url: "__visual_query__"
+            photos.ready.push(omashop.photo.Photo {
+                key: omashop.view.QUERY_PHOTO
                 w: prep.preview_w
                 h: prep.preview_h
                 pixels: prep.preview_rgba
             })
             s.search_image_mime = prep.content_type
             s.search_image_b64 = prep.base64_data
-            s.search_image_label = "Visual search (${kb} KB JPEG)"
-            s.search_image_preview_key = "__visual_query__"
+            s.search_image_label = "your photo"
+            s.search_image_preview_key = omashop.view.QUERY_PHOTO
             let body = omashop.model.build_search_post_body(
                 initial_query,
                 "",
@@ -563,7 +681,7 @@ pub fn run_gui(
             )
             let resp = omashop.net.post_json_sync("${s.api_base}/api/v1/search", body, 15000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
             if resp.status == 200i64 && !resp.body.is_empty() {
-                let _ = s.apply_search(omashop.model.parse_search_json(resp.body), false)
+                s.apply_search(omashop.model.parse_search_json(resp.body), false)
             }
         }
     } else if sync_bootstrap && !initial_query.is_empty() {
@@ -575,51 +693,20 @@ pub fn run_gui(
             resp = omashop.net.get_sync(fb, 12000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
         }
         if resp.status == 200i64 && !resp.body.is_empty() {
-            let _ = s.apply_search(omashop.model.parse_search_json(resp.body), false)
+            s.apply_search(omashop.model.parse_search_json(resp.body), false)
         }
     }
 
     if !initial_slug.is_empty() {
-        let fx = omashop.state.reduce(mut s, .JumpToPickSlug { slug: initial_slug.clone() })
-        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+        let fx = omashop.state.reduce(mut s, .OpenSlug { slug: initial_slug.clone() })
+        if sync_bootstrap && s.open_stack_index() is .Some(_) {
+            let resp = omashop.net.get_sync("${s.api_base}/api/v1/stacks/${initial_slug}?via=omashop", 10000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
+            if omashop.model.parse_stack_json(resp.body) is .Some(full) { s.apply_stack(move full) }
+        }
+        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
     }
 
-    // Hydrate top visible gallery thumbnails synchronously in headless screenshot mode
-    if sync_bootstrap {
-        let thumb_urls: Vec<str> = []
-        let sel_u = s.selected_image_url()
-        if !sel_u.is_empty() { thumb_urls.push(sel_u) }
-        if s.tab == .Curated {
-            let lim = if s.filtered_indices.len() > 16u64 { 16u64 } else { s.filtered_indices.len() }
-            for k in 0..lim {
-                let u = s.picks[s.filtered_indices[k]].image_url.clone()
-                if !u.is_empty() && !thumb_urls.contains(u) { thumb_urls.push(u) }
-            }
-        } else if s.tab == .Search {
-            let lim = if s.search_offers.len() > 12u64 { 12u64 } else { s.search_offers.len() }
-            for k in 0..lim {
-                let u = s.search_offers[k].image_url.clone()
-                if !u.is_empty() && !thumb_urls.contains(u) { thumb_urls.push(u) }
-            }
-        }
-        for u in thumb_urls {
-            let img_bytes = omashop.cache.load_image_bytes(u) ?? (try {
-                let r = omashop.net.get_sync(omashop.model.shopify_thumb_url(u), 8000u64)?
-                if r.status == 200i64 {
-                    omashop.cache.save_image_bytes(u, r.body)
-                    r.body
-                } else {
-                    []
-                }
-            } catch { _ => [] })
-            if !img_bytes.is_empty() {
-                if decode_thumb(img_bytes) is .Some(pi) {
-                    pi.url = u.clone()
-                    ready_imgs.push(move pi)
-                }
-            }
-        }
-    } else {
+    if !sync_bootstrap {
         // Kick off background refresh + Shop account probe off the GUI thread
         let boot_fx: Vec<omashop.state.AppEffect> = []
         if need_live_picks {
@@ -628,11 +715,16 @@ pub fn run_gui(
         }
         s.loading_account = true
         boot_fx.push(omashop.state.AppEffect.FetchShopAccount)
-        dispatch_effects(mut s, boot_fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+        dispatch_effects(mut s, boot_fx, mut next_job_id, mut jobs, mut quit_flag)
     }
 
     let r = ui.app.Runner.open<ui.app.Main, omashop.state.Msg>()
     defer r.close()
+    // Adwaita Sans ships with GTK 4 on every Omarchy machine; elsewhere the system sans is used.
+    if std.sys.Fs.exists("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf") catch { _ => false } {
+        s.face = ui.FACE_USER
+        for w in 0..3u64 { r.font(ui.FACE_USER + w.to_u8(), "Adwaita Sans", w.to_u8()) }
+    }
     let opened = false
     let clean = true
     defer { if !clean { r.abort_turn() } }
@@ -644,6 +736,9 @@ pub fn run_gui(
         r.sh.window_with(ui.app.MAIN, "Omashop", spec)
         if bg_fd >= 0i32 {
             r.sh.fd(bg_fd, .WorkerReady)
+        }
+        if photos.rendering > 0u64 {
+            r.sh.every("photos", std.time.Duration { ns: 12_000_000i64 }, .WorkerReady)
         }
         r.reconcile_windows()
         if !opened {
@@ -661,6 +756,7 @@ pub fn run_gui(
                         pump = move qp
                         continue
                     }
+                    if settle(mut r, mut s, mut nav, mut next_job_id, mut jobs, mut photos, todo, done, sync_bootstrap) { r.wake_now() }
                     r.reconcile_wakes()
                     r.begin_post_route()
                     pump = r.poll_and_begin_route()
@@ -669,27 +765,26 @@ pub fn run_gui(
                     let leased = r.take_slot(slot)
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
-                        // Upload any newly decoded RGBA product photos directly into Vulkan textures
-                        if !ready_imgs.is_empty() {
-                            let pending = std.mem.take(mut ready_imgs)
-                            for pi in pending {
-                                let id = lw.sh.upload_image(pi.pixels, pi.w.to_u64(), pi.h.to_u64())
-                                if !id.is_none() {
-                                    s.image_ids.insert(pi.url.clone(), id)
-                                }
-                            }
+                        for ph in std.mem.take(mut photos.ready) {
+                            let id = lw.sh.upload_image(ph.pixels, ph.w.to_u64(), ph.h.to_u64())
+                            if s.image_ids.shift_remove(ph.key) is .Some(old) { lw.sh.release_image(old) }
+                            if !id.is_none() { s.image_ids.insert(ph.key.clone(), id) }
                         }
-                        omashop.view.draw(s, mut lw.session.scene.draft)
+                        // A probe draw for an input event covers only part of the tree.
+                        let seen = omashop.view.Nav {}
+                        omashop.view.draw(s, mut lw.session.scene.draft, mut seen)
+                        if !lw.session.scene.draft.is_probe { nav = move seen }
                     }
                     pump = r.after_draw()
                 }
                 .On { slot, msg } => {
                     let sink = r.begin_on_any(slot)
                     if msg is .WorkerReady {
-                        let _ = drain_worker_results(mut s, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag, !sync_bootstrap)
+                        photos.collect(done)
+                        let _ = drain_worker_results(mut s, mut next_job_id, mut jobs, mut photos, todo, mut quit_flag, !sync_bootstrap)
                     } else if !sync_bootstrap {
                         let fx = omashop.state.reduce(mut s, move msg)
-                        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut ready_imgs, mut quit_flag)
+                        dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
                     }
                     if quit_flag {
                         sink.quit()

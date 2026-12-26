@@ -16,7 +16,7 @@ priv fn parse_overlay_arg(s: str) -> omashop.state.Overlay {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, omashop.net.RawNet } {
+    provide { std.sys.Host, ui.WindowHost, omashop.net.RawNet, std.tasks.PoolTasks } {
         let args = std.os.args()
         if !omashop.cli.is_gui_invocation(args) {
             return omashop.cli.run_subcommand(args)

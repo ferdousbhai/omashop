@@ -188,3 +188,45 @@ test "safety 17: the dialog lists what the shop put in the checkout when it diff
         assert changed.messages.len() == 1u64 && t.s.checkout_items[1u64] == "1 × Pick b"
     }
 }
+
+/// The shop answers checkout job `job`, then Confirm & Pay is clicked. Returns the payment's job.
+priv fn t_pay(mut t: Rig, job: u64) -> u64 needs { omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    t_answer(mut t, job, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT)
+    let _ = omashop.state.reduce(mut t.s, .EndHold { hold: t.s.hold })
+    let pay = t_run(mut t, .ConfirmCompleteCheckout)
+    assert pay != job && t.s.checkout_submitting
+    pay
+}
+
+test "safety 18: a confirmed order leaves the bag, and nothing else does" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        let _ = t_run(mut t, .OpenItem { index: 0u64 })
+        let _ = t_run(mut t, .AddSelectedToBag)
+        let other = t.s.bag[0u64].clone()
+        other.merchant_domain = "other.com"
+        t.s.bag.push(other)
+        let done = CHECKOUT.replace("ready_for_complete", "completed")
+        // Refused: everything stays.
+        let job = t_run(mut t, .CheckoutMerchantBag { merchant_domain: "manta.com" })
+        let refused = t_pay(mut t, job)
+        t_answer(mut t, refused, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 1i64, "")
+        assert t.s.bag.len() == 2u64
+        // Closed while paying, with one more added and the other shop's checkout opened before the answer.
+        let again = t_run(mut t, .CheckoutMerchantBag { merchant_domain: "manta.com" })
+        let paid = t_pay(mut t, again)
+        let _ = t_run(mut t, .BagInc { index: 0u64 })
+        let _ = t_run(mut t, .CheckoutMerchantBag { merchant_domain: "other.com" })
+        for _ in 0..2u64 {
+            t_answer(mut t, paid, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 0i64, done)
+            assert t.s.bag.len() == 2u64 && t.s.bag[0u64].quantity == 1u64 && t.s.bag[1u64].merchant_domain == "other.com"
+        }
+        // Bought from the product page: the same product in the bag is left alone.
+        let _ = t_run(mut t, .Back)
+        let _ = t_run(mut t, .OpenItem { index: 0u64 })
+        let single = t_run(mut t, .StartSelectedNativeCheckout)
+        let pay = t_pay(mut t, single)
+        t_answer(mut t, pay, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 0i64, done)
+        assert t.s.bag.len() == 2u64
+    }
+}

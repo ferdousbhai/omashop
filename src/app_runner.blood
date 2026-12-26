@@ -16,6 +16,8 @@ struct JobMeta {
     tag: str
     extra: str
     append: bool
+    /// What a payment takes from the bag.
+    bag: Vec<omashop.model.BagItem> = []
 }
 
 priv fn build_search_url(base: str, query: str, like_id: str, country: str, currency: str, max_price_cents: u64, animal_free: bool, sort: omashop.state.SearchSort, cursor: str) -> str {
@@ -338,9 +340,9 @@ priv fn dispatch_effects(
                 s.checkout_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_CHECKOUT_CREATE, omashop.shop.argv_checkout_create_bag(shop_domain, items, country), 25000u64)
             }
-            .CompleteShopCheckout { shop_domain, merchant_name, checkout_id, instrument_raw_json } => {
+            .CompleteShopCheckout { shop_domain, merchant_name, checkout_id, instrument_raw_json, bag } => {
                 next_job_id += 1u64
-                jobs.insert(next_job_id, JobMeta { job_id: next_job_id, tag: shop_domain.clone(), extra: merchant_name.clone(), append: false })
+                jobs.insert(next_job_id, JobMeta { job_id: next_job_id, tag: shop_domain.clone(), extra: merchant_name.clone(), append: false, bag: bag.clone() })
                 s.checkout_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, omashop.shop.argv_checkout_complete(shop_domain, checkout_id, instrument_raw_json), 30000u64)
             }
@@ -602,6 +604,7 @@ priv fn apply_result(
         let mname = if meta is .Some(m) { m.extra.clone() } else { dom.clone() }
         let co = omashop.model.parse_shop_checkout_json(res.body, dom, mname)
         if co.status == "completed" {
+            if meta is .Some(m) { s.take_from_bag(m.bag) }
             s.status_line = if co.order_id.is_empty() { "Order confirmed" } else { "Order confirmed (${co.order_id})" }
             // Refresh orders list in background
             let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchShopOrders { query: "", activity: "all" }]

@@ -80,7 +80,7 @@ pub enum AppEffect {
     FetchProductVariants { product_id: str }
     CreateShopCheckout { shop_domain: str, merchant_name: str, variant_id: str, quantity: u64, country: str }
     CreateBagCheckout { shop_domain: str, merchant_name: str, items: Vec<omashop.model.BagItem>, country: str }
-    CompleteShopCheckout { shop_domain: str, merchant_name: str, checkout_id: str, instrument_raw_json: str }
+    CompleteShopCheckout { shop_domain: str, merchant_name: str, checkout_id: str, instrument_raw_json: str, bag: Vec<omashop.model.BagItem> }
     OpenBrowser { url: str }
     TrackClick { slug: str, channel: str, surface: str }
     Quit
@@ -263,6 +263,8 @@ pub struct AppState {
     pub checkout_items: Vec<str> = []
     /// The same lines as asked of the shop, to compare with what it answers.
     pub checkout_asked: Vec<omashop.model.CheckoutLine> = []
+    /// What this checkout took from the bag. It goes with the payment, to leave the bag once that is confirmed.
+    pub checkout_bag: Vec<omashop.model.BagItem> = []
     pub checkout_job: u64 = 0u64
     pub checkout_submitting: bool = false
 
@@ -711,6 +713,7 @@ priv fn begin_checkout(mut s: AppState, move lines: Vec<omashop.model.CheckoutLi
 priv fn clear_checkout(mut s: AppState) {
     s.checkout_items = []
     s.checkout_asked = []
+    s.checkout_bag = []
     s.checkout_job = 0u64
     s.checkout = .None
     s.loading_checkout = false
@@ -755,6 +758,23 @@ pub fn AppState.apply_checkout(mut s: AppState, job: u64, move co: omashop.model
     s.checkout_submitting = false
     s.checkout = .Some(co)
     start_hold(mut s)
+}
+
+/// Removes what was paid for, and only that: the bag may have changed since.
+pub fn AppState.take_from_bag(mut s: AppState, bought: Vec<omashop.model.BagItem>) {
+    let left: Vec<omashop.model.BagItem> = []
+    for item in s.bag {
+        let paid: u64 = 0u64
+        for b in bought {
+            if b.shopify_variant_id == item.shopify_variant_id && b.merchant_domain == item.merchant_domain { paid += b.quantity }
+        }
+        if item.quantity > paid {
+            let keep = item.clone()
+            keep.quantity = item.quantity - paid
+            left.push(keep)
+        }
+    }
+    s.bag = left
 }
 
 priv fn start_hold(mut s: AppState) {
@@ -1205,6 +1225,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                     title: omashop.model.with_option(g.title, g.variant_title)
                     quantity: g.quantity
                 } })
+                s.checkout_bag = group.clone()
                 fx.push(AppEffect.CreateBagCheckout {
                     shop_domain: merchant_domain
                     merchant_name: m_name
@@ -1231,6 +1252,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                         merchant_name: co.merchant_name.clone()
                         checkout_id: co.checkout_id.clone()
                         instrument_raw_json: inst.raw_json.clone()
+                        bag: s.checkout_bag.clone()
                     })
                 }
             }

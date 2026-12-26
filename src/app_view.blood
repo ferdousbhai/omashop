@@ -882,7 +882,17 @@ priv fn draw_checkout(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.
         return
     }
     for i in 0..s.checkout_items.len() { v.text("item-${i}", s.checkout_items[i], k.name) }
-    v.text("shop", "${co.merchant_name} (${co.shop_domain})  ·  Status: ${co.status}", k.quiet)
+    let payable = co.payable()
+    let state = match co.status {
+        "ready_for_complete" => if s.checkout_submitting { "" } else if payable { "Ready to pay" } else { "Finish in your browser" }
+        "incomplete" => "Needs more details"
+        "requires_escalation" => "Finish in your browser"
+        "completed" => "Paid"
+        "canceled" => "Cancelled"
+        "unconfirmed" => "Not confirmed"
+        _ => ""
+    }
+    v.text("shop", joined(["${co.merchant_name} (${co.shop_domain})", state], "  ·  "), k.quiet)
     if !co.total_formatted.is_empty() { v.text("total", "Total: ${co.total_formatted}", k.price) }
     v.text("parts", joined([
         if co.subtotal_formatted.is_empty() { "" } else { "Subtotal ${co.subtotal_formatted}" },
@@ -891,10 +901,10 @@ priv fn draw_checkout(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.
     ], "  ·  "), k.quiet)
     for i in 0..co.messages.len() { v.text("message-${i}", co.messages[i], k.warn) }
     if co.status == "completed" {
-        v.text("done", "Order confirmed! ID: ${co.order_id}", k.name)
+        v.text("done", if co.order_id.is_empty() { "Order confirmed" } else { "Order confirmed. ID: ${co.order_id}" }, k.name)
         return
     }
-    if !co.instruments.is_empty() {
+    if payable {
         v.text("pay-with", "Pay with", k.heading)
         for i in 0..co.instruments.len() {
             press(mut v, "card-${i}", co.instruments[i].label, if i == s.selected_instrument_idx { k.soft_on } else { k.soft }, .SelectPaymentInstrument { index: i })
@@ -904,11 +914,15 @@ priv fn draw_checkout(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.
     v.row(if s.holding { "held" } else { "actions" }, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0 }) { mut v =>
         if s.checkout_submitting { v.text("paying", "Paying ${co.merchant_name}", k.body) }
         else {
-            if co.status == "ready_for_complete" && !co.instruments.is_empty() { press(mut v, "pay", "Confirm & Pay ${co.total_formatted}", k.primary, .ConfirmCompleteCheckout) }
-            if !co.continue_url.is_empty() { press(mut v, "web", "Review & Pay in Browser", if co.status == "ready_for_complete" { k.soft } else { k.primary }, .OpenCheckoutContinueUrl) }
+            if payable { press(mut v, "pay", "Confirm & Pay ${co.total_formatted}", k.primary, .ConfirmCompleteCheckout) }
+            if !co.continue_url.is_empty() { press(mut v, "web", if co.status == "unconfirmed" { "Open in browser" } else { "Review & Pay in Browser" }, if payable || co.status == "unconfirmed" { k.soft } else { k.primary }, .OpenCheckoutContinueUrl) }
         }
     }
-    v.text("safe", "Nothing is charged until you click Confirm & Pay or finish in your browser.", k.body)
+    if co.status == "unconfirmed" { return }
+    // One line either way, for the same reason.
+    v.text("safe", if s.checkout_submitting { "Waiting for the shop to confirm your order." }
+        else if payable { "Nothing is charged until you click Confirm & Pay or finish in your browser." }
+        else { "Nothing is charged until you finish in your browser." }, k.body)
 }
 
 priv fn draw_compare(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>) {

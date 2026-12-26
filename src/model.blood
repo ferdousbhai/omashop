@@ -150,6 +150,13 @@ pub struct PaymentInstrument {
     pub raw_json: str
 }
 
+/// A line of a checkout: what the shop put in it.
+pub struct CheckoutLine {
+    pub variant_id: str
+    pub title: str
+    pub quantity: u64
+}
+
 pub struct CheckoutSession {
     pub checkout_id: str
     pub shop_domain: str
@@ -165,6 +172,32 @@ pub struct CheckoutSession {
     pub raw_checkout_json: str
     pub order_id: str
     pub error_message: str
+    pub lines: Vec<CheckoutLine> = []
+}
+
+priv fn units(lines: Vec<CheckoutLine>, variant_id: str) -> u64 {
+    let n: u64 = 0u64
+    for l in lines { if variant_number(l.variant_id) == variant_number(variant_id) { n += l.quantity } }
+    n
+}
+
+priv fn variant_number(id: str) -> str {
+    let path = id.split("?")[0u64].clone()
+    let parts = path.split("/")
+    parts[parts.len() - 1u64].clone()
+}
+
+/// Everything a payment is confirmed by is known: the checkout, its total and a card.
+pub fn CheckoutSession.payable(co: CheckoutSession) -> bool {
+    co.status == "ready_for_complete" && !co.checkout_id.is_empty() && !co.total_formatted.is_empty() && !co.instruments.is_empty()
+}
+
+/// The shop holds other products or quantities than `asked` (variant and quantity). A reply without lines says nothing.
+pub fn CheckoutSession.differs(co: CheckoutSession, asked: Vec<CheckoutLine>) -> bool {
+    if co.lines.is_empty() { return false }
+    // Ids come as `gid://shopify/ProductVariant/1` or as `1`.
+    co.lines.any { l => units(asked, l.variant_id) != units(co.lines, l.variant_id) } ||
+        asked.any { l => units(asked, l.variant_id) != units(co.lines, l.variant_id) }
 }
 
 /// Formats minor currency units (cents) as a compact human price string.
@@ -797,7 +830,7 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
     let checkout_id = co.str_or("id", "") catch { _ => "" }
     let status = co.str_or("status", "incomplete") catch { _ => "incomplete" }
     let continue_url = co.str_or("continue_url", "") catch { _ => "" }
-    let currency = co.str_or("currency", "USD") catch { _ => "USD" }
+    let currency = co.str_or("currency", "") catch { _ => "" }
 
     let total_formatted = ""
     let subtotal_formatted = ""
@@ -807,8 +840,10 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
         let mut_tc = tc
         while (mut_tc.next_elem() catch { _ => .None }) is .Some(t) {
             let kind = t.str_or("type", "") catch { _ => "" }
-            let amt = t.u64_or("amount", 0u64) catch { _ => 0u64 }
-            let fmt = format_money(amt, currency)
+            // An amount that cannot be read is left out, never shown as nothing to pay.
+            let amt = t.u64_or("amount", std.u64.MAX) catch { _ => std.u64.MAX }
+            if amt == std.u64.MAX || currency.is_empty() { continue }
+            let fmt = format_money(if has_no_cents(currency) { amt * 100u64 } else { amt }, currency)
             if kind == "total" { total_formatted = fmt }
             else if kind == "subtotal" { subtotal_formatted = fmt }
             else if kind == "fulfillment" || kind == "shipping" { shipping_formatted = fmt }
@@ -852,6 +887,19 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
         }
     }
 
+    let lines: Vec<CheckoutLine> = []
+    if (co.opt_field("line_items") catch { _ => .None }) is .Some(lc) {
+        let mut_lc = lc
+        while (mut_lc.next_elem() catch { _ => .None }) is .Some(l) {
+            let .Some(item) = (l.opt_field("item") catch { _ => .None }) else { continue }
+            lines.push(CheckoutLine {
+                variant_id: item.str_or("id", "") catch { _ => "" }
+                title: item.str_or("title", "") catch { _ => "" }
+                quantity: l.u64_or("quantity", 0u64) catch { _ => 0u64 }
+            })
+        }
+    }
+
     let order_id = ""
     if (co.opt_field("order") catch { _ => .None }) is .Some(oc) {
         order_id = oc.str_or("id", oc.str_or("order_number", "") catch { _ => "" }) catch { _ => "" }
@@ -872,7 +920,13 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
         raw_checkout_json
         order_id
         error_message: ""
+        lines
     }
+}
+
+/// Currencies whose smallest unit is the whole one, so their amounts are not in hundredths.
+priv fn has_no_cents(currency: str) -> bool {
+    "JPY KRW VND CLP PYG UGX XAF XOF XPF".split(" ").contains(currency)
 }
 
 /// Bookmarked product tracked locally for price drops and restocks (never stores a catalog DB).

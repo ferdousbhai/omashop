@@ -261,6 +261,8 @@ pub struct AppState {
     /// What the open checkout buys, a line for each, and the job preparing it; answers to an
     /// earlier one are dropped.
     pub checkout_items: Vec<str> = []
+    /// The same lines as asked of the shop, to compare with what it answers.
+    pub checkout_asked: Vec<omashop.model.CheckoutLine> = []
     pub checkout_job: u64 = 0u64
     pub checkout_submitting: bool = false
 
@@ -611,6 +613,7 @@ priv fn select_stack_pick(mut s: AppState, stack: u64, slug: str) {
 
 pub fn AppState.apply_stacks(mut s: AppState, move stacks: Vec<omashop.model.Stack>) {
     let selected = if s.selected_stack_idx < s.stacks.len() { s.stacks[s.selected_stack_idx].slug.clone() } else { "" }
+    let pick = if s.open_stack_index() is .Some(_) && s.selected_pick_index() is .Some(p) { s.picks[p].slug.clone() } else { "" }
     let at: Option<u64> = .None
     for i in 0..stacks.len() {
         if stacks[i].slug == selected { at = .Some(i) }
@@ -630,6 +633,7 @@ pub fn AppState.apply_stacks(mut s: AppState, move stacks: Vec<omashop.model.Sta
         s.stack_open = false
         close_view(mut s)
     }
+    if at is .Some(i) && !pick.is_empty() { select_stack_pick(mut s, i, pick) }
 }
 
 /// Asks for prices and stacks again when the user acts on ones too old to trust.
@@ -695,9 +699,10 @@ pub fn country_default_currency(cc: str) -> str {
     else { "USD" }
 }
 
-priv fn begin_checkout(mut s: AppState, move items: Vec<str>) {
+priv fn begin_checkout(mut s: AppState, move lines: Vec<omashop.model.CheckoutLine>) {
     clear_checkout(mut s)
-    s.checkout_items = items
+    s.checkout_items = lines.map { l => bought(l) }
+    s.checkout_asked = lines
     s.overlay = .Checkout
     s.loading_checkout = true
 }
@@ -705,6 +710,7 @@ priv fn begin_checkout(mut s: AppState, move items: Vec<str>) {
 /// Forgets the checkout on screen. Whatever its job answers now has nowhere to go.
 priv fn clear_checkout(mut s: AppState) {
     s.checkout_items = []
+    s.checkout_asked = []
     s.checkout_job = 0u64
     s.checkout = .None
     s.loading_checkout = false
@@ -719,11 +725,27 @@ priv fn show_overlay(mut s: AppState, overlay: Overlay) {
 
 /// The answer of checkout job `job`, shown only if that is the checkout on screen.
 pub fn AppState.apply_checkout(mut s: AppState, job: u64, move co: omashop.model.CheckoutSession, paying: bool) {
+    let refused = "${co.merchant_name} did not confirm your order. Look in Orders before you pay again."
+    let unconfirmed = paying && co.status != "completed"
     if job != s.checkout_job || s.overlay != .Checkout {
-        if paying && co.status != "completed" {
-            s.error_banner = "${co.merchant_name} did not confirm your order. Look in Orders before you pay again."
-        }
+        if unconfirmed { s.error_banner = refused }
         return
+    }
+    // One answer per job.
+    s.checkout_job = 0u64
+    if unconfirmed {
+        // The payment may have gone through all the same, so this checkout is never paid here again.
+        let why: Vec<str> = [refused]
+        if !co.error_message.is_empty() { why.push(co.error_message.clone()) }
+        for m in co.messages { why.push(m.clone()) }
+        co.messages = why
+        co.error_message = ""
+        co.status = "unconfirmed"
+        s.status_line = ""
+        if co.continue_url.is_empty() && s.checkout is .Some(asked) { co.continue_url = asked.continue_url.clone() }
+    } else if !paying && co.differs(s.checkout_asked) {
+        s.checkout_items = co.lines.map { l => bought(l) }
+        co.messages.push("${co.merchant_name} changed this order. Check what is in it before you pay.")
     }
     // A choice of card holds only for the same list of cards.
     let same = s.checkout is .Some(old) && s.selected_instrument_idx < co.instruments.len() &&
@@ -741,7 +763,7 @@ priv fn start_hold(mut s: AppState) {
 }
 
 /// A line of the checkout dialog.
-priv fn bought(quantity: u64, title: str, option: str) -> str { "${quantity} × ${omashop.model.with_option(title, option)}" }
+priv fn bought(l: omashop.model.CheckoutLine) -> str { "${l.quantity} × ${if l.title.is_empty() { l.variant_id } else { l.title }}" }
 
 priv fn open_stack(mut s: AppState, mut fx: Vec<AppEffect>, index: u64) {
     s.selected_stack_idx = index
@@ -801,6 +823,9 @@ priv fn add_bag_item(mut s: AppState, move item: omashop.model.BagItem) {
     s.status_line = "Added to bag"
 }
 
+/// The buying controls act only on the product in view, not behind a dialog or after a refresh took it away.
+priv fn AppState.may_buy(s: AppState) -> bool { s.viewing && s.overlay == .None && !s.holding }
+
 /// Pure Elm reducer: mutates state and returns side effects to execute off the GUI thread.
 pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
     let fx: Vec<AppEffect> = []
@@ -849,6 +874,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             s.marked = true
             if to >= 0i64 && to < len.to_i64() {
                 set_cursor(mut s, to.to_u64())
+                if s.viewing { start_hold(mut s) }
             } else if by > 1i64 && len > 0u64 && at.to_i64() / by < (len.to_i64() - 1i64) / by {
                 // Down into a last row that is shorter than this column.
                 set_cursor(mut s, len - 1u64)
@@ -1062,7 +1088,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             if index < s.variants.len() { s.chosen = .Some(s.variants[index].clone()) }
         }
         .OpenSelectedBuy => {
-            if !s.holding && s.selected_item() is .Some(it) {
+            if s.may_buy() && s.selected_item() is .Some(it) {
                 let target = it.buy_target()
                 if !target.is_empty() {
                     if !it.slug.is_empty() {
@@ -1070,15 +1096,20 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                     }
                     fx.push(AppEffect.OpenBrowser { url: target })
                     s.status_line = "Opened in your browser"
+                    start_hold(mut s)
                 }
             }
         }
         .StartSelectedNativeCheckout => {
-            if !s.holding && s.selected_item() is .Some(it) {
+            if s.may_buy() && s.selected_item() is .Some(it) {
                 // Partner picks go through /go/:slug in the browser so the commission is kept.
                 if !it.native_checkout() { return reduce(mut s, .OpenSelectedBuy) }
                 if !it.offer.available { return fx }
-                begin_checkout(mut s, [bought(1u64, it.offer.title, it.offer.variant_title)])
+                begin_checkout(mut s, [omashop.model.CheckoutLine {
+                    variant_id: it.offer.shopify_variant_id.clone()
+                    title: omashop.model.with_option(it.offer.title, it.offer.variant_title)
+                    quantity: 1u64
+                }])
                 if !it.slug.is_empty() {
                     fx.push(AppEffect.TrackClick { slug: it.slug.clone(), channel: it.channel.clone(), surface: "omashop-shop-cli" })
                 }
@@ -1092,7 +1123,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .AddSelectedToBag => {
-            if !s.holding && s.selected_item() is .Some(it) {
+            if s.may_buy() && s.selected_item() is .Some(it) {
                 if !it.native_checkout() || !it.offer.available { return fx }
                 let fallback_url = it.buy_target()
                 add_bag_item(mut s, omashop.model.BagItem {
@@ -1169,7 +1200,11 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                 }
             }
             if !group.is_empty() {
-                begin_checkout(mut s, group.map { g => bought(g.quantity, g.title, g.variant_title) })
+                begin_checkout(mut s, group.map { g => omashop.model.CheckoutLine {
+                    variant_id: g.shopify_variant_id.clone()
+                    title: omashop.model.with_option(g.title, g.variant_title)
+                    quantity: g.quantity
+                } })
                 fx.push(AppEffect.CreateBagCheckout {
                     shop_domain: merchant_domain
                     merchant_name: m_name
@@ -1187,7 +1222,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                 return fx
             }
             if s.checkout is .Some(co) {
-                if co.status == "ready_for_complete" && s.selected_instrument_idx < co.instruments.len() {
+                if co.payable() && s.selected_instrument_idx < co.instruments.len() {
                     let inst = co.instruments[s.selected_instrument_idx]
                     s.checkout_submitting = true
                     s.status_line = "Completing order with ${co.merchant_name}"

@@ -602,7 +602,7 @@ priv fn apply_result(
         let mname = if meta is .Some(m) { m.extra.clone() } else { dom.clone() }
         let co = omashop.model.parse_shop_checkout_json(res.body, dom, mname)
         if co.status == "completed" {
-            s.status_line = "Order confirmed (${co.order_id})"
+            s.status_line = if co.order_id.is_empty() { "Order confirmed" } else { "Order confirmed (${co.order_id})" }
             // Refresh orders list in background
             let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchShopOrders { query: "", activity: "all" }]
             dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)

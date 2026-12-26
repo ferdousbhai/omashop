@@ -139,3 +139,52 @@ test "safety 12: a photo that failed is asked for again later" {
         assert ask_for_photo(mut t.s, "u") && !ask_for_photo(mut t.s, "u")
     }
 }
+
+test "safety 16: a payment is sent once, and one the shop did not confirm is not offered again" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        // Refused, timed out with no answer, still being processed, or handed back as if nothing happened.
+        for reply in [r#"{"ok":false,"error":{"message":"declined"}}"#, "", "{", CHECKOUT.replace("ready_for_complete", "complete_in_progress"), CHECKOUT] {
+            let t = t_rig()
+            let _ = t_run(mut t, .OpenItem { index: 0u64 })
+            let job = t_run(mut t, .StartSelectedNativeCheckout)
+            t_answer(mut t, job, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT)
+            // The same answer twice changes nothing.
+            t_answer(mut t, job, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT.replace("co1", "co2"))
+            let .Some(co) = t.s.checkout else { assert false; return }
+            assert co.checkout_id == "co1" && co.shop_domain == "manta.com"
+            let _ = omashop.state.reduce(mut t.s, .EndHold { hold: t.s.hold })
+            let pay = t_run(mut t, .ConfirmCompleteCheckout)
+            // An Enter that was still on its way to the Buy button behind the dialog.
+            assert omashop.fixtures.t_do(mut t.s, .StartSelectedNativeCheckout).is_empty() && t.s.checkout_submitting
+            t_answer(mut t, pay, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 1i64, reply)
+            let .Some(after) = t.s.checkout else { assert false; return }
+            assert after.messages[0u64].contains("Look in Orders") && after.continue_url == "https://shop.app/c"
+            assert !t.s.checkout_submitting && omashop.fixtures.t_do(mut t.s, .ConfirmCompleteCheckout).is_empty()
+        }
+    }
+}
+
+test "safety 17: the dialog lists what the shop put in the checkout when it differs from the bag" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        for i in 0..2u64 {
+            let _ = t_run(mut t, .OpenItem { index: i })
+            let _ = t_run(mut t, .AddSelectedToBag)
+            let _ = t_run(mut t, .Back)
+        }
+        let _ = t_run(mut t, .BagInc { index: 1u64 })
+        let other = t.s.bag[0u64].clone()
+        other.merchant_domain = "other.com"
+        t.s.bag.push(other)
+        let lines = r#""line_items":[{"id":"l1","item":{"id":"variant-a","title":"Pick a"},"quantity":1},{"id":"l2","item":{"id":"variant-b","title":"Pick b"},"quantity":2}],"totals""#
+        let same = t_run(mut t, .CheckoutMerchantBag { merchant_domain: "manta.com" })
+        assert t.s.checkout_items.len() == 2u64 && t.s.checkout_items[1u64] == "2 × Pick b"
+        t_answer(mut t, same, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT.replace("\"totals\"", lines))
+        let .Some(co) = t.s.checkout else { assert false; return }
+        assert co.messages.is_empty() && t.s.checkout_items[1u64] == "2 × Pick b"
+        let less = t_run(mut t, .CheckoutMerchantBag { merchant_domain: "manta.com" })
+        t_answer(mut t, less, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT.replace("\"totals\"", lines.replace("\"quantity\":2", "\"quantity\":1")))
+        let .Some(changed) = t.s.checkout else { assert false; return }
+        assert changed.messages.len() == 1u64 && t.s.checkout_items[1u64] == "1 × Pick b"
+    }
+}

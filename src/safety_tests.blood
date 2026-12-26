@@ -134,3 +134,65 @@ test "a product out of stock can be watched, not bagged or checked out" {
     let _ = omashop.fixtures.t_do(mut s, .ToggleWatchSelected)
     assert s.watchlist.len() == 1u64
 }
+
+test "safety 13: Buy and Add to bag act only on the product in view" {
+    let s = omashop.fixtures.t_app()
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 1u64 })
+    // A refresh takes the product away just before the click on Buy is handled.
+    s.apply_picks(omashop.fixtures.t_picks(["a", "c"], 3500u64))
+    assert omashop.fixtures.t_do(mut s, .StartSelectedNativeCheckout).is_empty()
+    assert omashop.fixtures.t_do(mut s, .OpenSelectedBuy).is_empty()
+    let _ = omashop.fixtures.t_do(mut s, .AddSelectedToBag)
+    assert s.overlay == .None && s.bag.is_empty()
+    // Stepping puts another product there: the click that was on its way does nothing.
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 0u64 })
+    let _ = omashop.state.reduce(mut s, .Move { by: 1i64 })
+    assert s.holding && omashop.state.reduce(mut s, .StartSelectedNativeCheckout).is_empty()
+}
+
+test "safety 13: a stack that comes back in another order keeps the open product" {
+    let s = omashop.fixtures.t_app()
+    let list = r#"{"stacks":[{"slug":"rest","name":"Rest","itemCount":2,"previewPicks":[{"slug":"a","name":"a"},{"slug":"b","name":"b"}]}]}"#
+    s.apply_stacks(omashop.model.parse_stacks_json(std.bytes.of_str(list)))
+    let _ = omashop.fixtures.t_do(mut s, .OpenSlug { slug: "rest" })
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 0u64 })
+    s.apply_stacks(omashop.model.parse_stacks_json(std.bytes.of_str(list.replace("\"a\"", "\"z\"").replace("\"b\"", "\"a\"").replace("\"z\"", "\"b\""))))
+    let .Some(it) = s.selected_item() else { assert false; return }
+    assert it.slug == "a" && s.viewing
+}
+
+test "safety 14: a partner pick opens its link once however long Enter is held" {
+    let s = omashop.fixtures.t_app()
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 3u64 })
+    let opened: u64 = 0u64
+    for _ in 0..5u64 {
+        for f in omashop.state.reduce(mut s, .StartSelectedNativeCheckout) {
+            if f is .OpenBrowser { url } { assert url == "https://upgraded.living/go/partner"; opened += 1u64 }
+        }
+    }
+    assert opened == 1u64
+}
+
+test "safety 15: a payment is offered only for a checkout with a number, a total and a card" {
+    let ready = r#"{"ok":true,"data":{"checkout":{"id":"co1","status":"ready_for_complete","currency":"USD","totals":[{"type":"total","amount":3500}],"payment":{"instruments":[{"id":"i1","type":"card"}]}}}}"#
+    let parse = ready.clone()
+    assert omashop.model.parse_shop_checkout_json(std.bytes.of_str(parse), "m.com", "M").payable()
+    for change in [("\"co1\"", "\"\""), ("3500", "\"?\""), ("3500", "-1"), ("\"total\"", "\"subtotal\""), ("\"USD\"", "null"), ("{\"id\":\"i1\",\"type\":\"card\"}", ""), ("ready_for_complete", "incomplete")] {
+        let co = omashop.model.parse_shop_checkout_json(std.bytes.of_str(ready.replace(change.0, change.1)), "m.com", "M")
+        assert !co.payable()
+        let s = omashop.fixtures.t_app()
+        s.overlay = .Checkout
+        s.checkout = .Some(co)
+        assert omashop.fixtures.t_do(mut s, .ConfirmCompleteCheckout).is_empty()
+    }
+    // Yen have no hundredths.
+    assert omashop.model.parse_shop_checkout_json(std.bytes.of_str(ready.replace("USD", "JPY")), "m.com", "M").total_formatted == "JPY 3500"
+}
+
+test "safety 15: the instrument paid with is the selected one even if the shop sent it unselected" {
+    let argv = omashop.shop.argv_checkout_complete("m.com", "co1", r#"{"id":"i1","selected":false}"#)
+    let payload = argv[4u64].clone()
+    let on = payload.rfind("\"selected\":true") catch { _ => 0u64 }
+    let off = payload.rfind("\"selected\":false") catch { _ => 0u64 }
+    assert on > off
+}

@@ -78,12 +78,12 @@ pub fn argv_checkout_create_bag(shop_domain: str, items: Vec<omashop.model.BagIt
 }
 
 /// Completes a `ready_for_complete` checkout with the exact user-confirmed payment instrument
-/// (injecting ONLY `"selected":true` at the root of the exact returned instrument object).
+/// (injecting ONLY `"selected":true` at the root of the exact returned instrument object, last, so
+/// that it holds over a `"selected":false` the shop sent).
 pub fn argv_checkout_complete(shop_domain: str, checkout_id: str, instrument_raw_json: str) -> Vec<str> {
     let trimmed = instrument_raw_json.trim()
-    let selected_obj = if trimmed.starts_with("{") && trimmed.len() >= 2u64 {
-        let inner = trimmed[1u64..trimmed.len()].clone()
-        "{\"selected\":true,${inner}"
+    let selected_obj = if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() > 2u64 {
+        "${trimmed[0u64..trimmed.len() - 1u64]},\"selected\":true}"
     } else {
         trimmed
     }

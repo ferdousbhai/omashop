@@ -103,7 +103,7 @@ test "checkout complete argv injects only selected:true on exact instrument obje
     assert argv[0u64] == "shop"
     assert argv[1u64] == "checkout"
     assert argv[2u64] == "complete"
-    assert argv[4u64].contains("\"selected\":true,\"id\":\"inst_1\"")
+    assert argv[4u64].contains("{\"id\":\"inst_1\",\"type\":\"card\",\"selected\":true}")
 }
 
 test "cache enforces <=480s offer TTL ceiling" {
@@ -121,6 +121,7 @@ test "reducer filters curated picks, manages bag quantities, and blocks double c
     assert s.filtered_indices.len() == 1u64
     assert s.picks[s.filtered_indices[0u64]].slug == "p1"
 
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 0u64 })
     let _ = omashop.state.reduce(mut s, .AddSelectedToBag)
     let _ = omashop.state.reduce(mut s, .AddSelectedToBag)
     assert s.bag.len() == 1u64

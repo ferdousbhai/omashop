@@ -1,0 +1,141 @@
+namespace omashop.runner
+
+// Purchase safety: what late, stale or missing answers may and may not change. Answers are fed in as
+// the workers would deliver them; nothing here starts the `shop` CLI or a checkout.
+
+struct Rig {
+    s: omashop.state.AppState
+    n: u64 = 0u64
+    jobs: Map<u64, JobMeta>
+}
+
+priv fn t_rig() -> Rig { Rig { s: omashop.fixtures.t_app(), jobs: Map.new() } }
+
+priv const CHECKOUT: str = r#"{"ok":true,"data":{"checkout":{"id":"co1","status":"ready_for_complete","currency":"USD","totals":[{"type":"total","amount":3500}],"continue_url":"https://shop.app/c","payment":{"instruments":[{"id":"i1","type":"card"}]}}}}"#
+
+/// Handles `msg` and starts the jobs it asks for. No worker runs in tests, so none leaves the app.
+priv fn t_run(mut t: Rig, move msg: omashop.state.Msg) -> u64 needs { omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let q = false
+    let fx = omashop.fixtures.t_do(mut t.s, move msg)
+    dispatch_effects(mut t.s, fx, mut t.n, mut t.jobs, mut q)
+    t.n
+}
+
+priv fn t_answer(mut t: Rig, job_id: u64, kind: u32, status: i64, body: str) needs { omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let q = false
+    let ph = Photos {}
+    let todo: std.sync.Channel<omashop.photo.Job> = std.sync.Channel.new(0u64)
+    let bytes: Vec<u8> = []
+    for b in std.bytes.of_str(body) { bytes.push(b) }
+    apply_result(mut t.s, omashop.net.BgResult { job_id, kind, status, body: bytes }, mut t.n, mut t.jobs, mut ph, todo, mut q, false)
+    std.sync.Channel.release(move todo)
+}
+
+test "safety 1: options that arrive late never land on another product" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        let _ = t_run(mut t, .OpenItem { index: 0u64 })
+        let job = t_run(mut t, .LoadSelectedVariants)
+        let _ = t_run(mut t, .Move { by: 1i64 })
+        assert !t.s.loading_variants
+        let second = t_run(mut t, .LoadSelectedVariants)
+        t_answer(mut t, job, omashop.net.JOB_SHOP_PRODUCT, 0i64, omashop.fixtures.OPTIONS)
+        assert t.s.variants.is_empty() && t.s.loading_variants
+        t_answer(mut t, second, omashop.net.JOB_SHOP_PRODUCT, 0i64, omashop.fixtures.OPTIONS)
+        assert t.s.variants.len() == 2u64 && !t.s.loading_variants
+        let _ = t_run(mut t, .Back)
+        assert t.s.variants.is_empty()
+    }
+}
+
+test "safety 5: the answer of an abandoned checkout never fills the next one" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        let _ = t_run(mut t, .OpenItem { index: 0u64 })
+        let old = t_run(mut t, .StartSelectedNativeCheckout)
+        let _ = t_run(mut t, .Back)
+        assert t.s.checkout_job == 0u64 && !t.s.loading_checkout
+        t_answer(mut t, old, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT)
+        assert t.s.checkout is .None
+        let _ = t_run(mut t, .Move { by: 1i64 })
+        let job = t_run(mut t, .StartSelectedNativeCheckout)
+        t_answer(mut t, old, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT)
+        assert t.s.checkout is .None && t.s.loading_checkout
+        assert omashop.fixtures.t_do(mut t.s, .ConfirmCompleteCheckout).is_empty()
+        t_answer(mut t, job, omashop.net.JOB_SHOP_CHECKOUT_CREATE, 0i64, CHECKOUT.replace("co1", "co2"))
+        assert t.s.checkout_items[0u64] == "1 × Pick b"
+        let _ = omashop.state.reduce(mut t.s, .EndHold { hold: t.s.hold })
+        let fx = omashop.fixtures.t_do(mut t.s, .ConfirmCompleteCheckout)
+        assert fx.len() == 1u64
+        if fx[0u64] is .CompleteShopCheckout { checkout_id, .. } { assert checkout_id == "co2" } else { assert false }
+        assert omashop.fixtures.t_do(mut t.s, .ConfirmCompleteCheckout).is_empty()
+        // Closed while paying: a refusal is still reported, and does not come back as a dialog.
+        let _ = omashop.fixtures.t_do(mut t.s, .Back)
+        t_answer(mut t, 99u64, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 1i64, r#"{"ok":false}"#)
+        assert t.s.checkout is .None && t.s.error_banner.contains("did not confirm")
+    }
+}
+
+test "safety 7: new results close an old one, and answers to an earlier search are dropped" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        t.s.tab = .Search
+        t.s.search_query = "lamp"
+        let first = t_run(mut t, .SubmitSearch)
+        t.s.search_query = "kettle"
+        let second = t_run(mut t, .SubmitSearch)
+        let body = r#"{"offers":[{"title":"Kettle","priceCents":100,"currency":"USD","available":true,"merchantName":"F","productUrl":"https://f.example.com/a"}]}"#
+        t_answer(mut t, first, omashop.net.JOB_SEARCH, 200i64, body.replace("Kettle", "Lamp"))
+        assert t.s.search_offers.is_empty() && t.s.loading_search
+        t_answer(mut t, second, omashop.net.JOB_SEARCH, 200i64, body)
+        assert t.s.search_offers[0u64].title == "Kettle"
+        let _ = omashop.fixtures.t_do(mut t.s, .OpenItem { index: 0u64 })
+        assert t.s.viewing
+        t.s.apply_search(omashop.model.parse_search_json(std.bytes.of_str(body)), false)
+        assert !t.s.viewing
+    }
+}
+
+test "safety 11: a slug opened before the catalog has loaded waits for it" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        t.s.picks = []
+        t.s.recompute_filtered()
+        t.s.apply_stacks(omashop.model.parse_stacks_json(std.bytes.of_str(r#"{"stacks":[{"slug":"rest","name":"Rest","itemCount":0}]}"#)))
+        let _ = t_run(mut t, .OpenSlug { slug: "b" })
+        assert t.s.error_banner.is_empty() && t.s.pending_slug == "b"
+        t_answer(mut t, 9u64, omashop.net.JOB_PICKS, 200i64, "{\"picks\":[${omashop.fixtures.t_pick("a", 1u64, "x")},${omashop.fixtures.t_pick("b", 1u64, "x")}]}")
+        let .Some(it) = t.s.selected_item() else { assert false; return }
+        assert it.slug == "b" && t.s.viewing
+        let _ = t_run(mut t, .OpenSlug { slug: "nope" })
+        assert t.s.error_banner.contains("nope")
+    }
+}
+
+test "safety 12: quitting drops what only reads and finishes a checkout" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let mark = "${omashop.cache.cache_dir()}/finished"
+        omashop.cache.ensure_dirs()
+        let start = omashop.net.now_unix_secs()
+        let _ = omashop.net.bg_init()
+        for i in 0..12u64 { let _ = omashop.net.bg_cmd(i, omashop.net.JOB_SHOP_PRODUCT, ["sleep", "9"], 20000u64) }
+        for i in 0..12u64 { let _ = omashop.net.bg_get(i, omashop.net.JOB_IMAGE, "http://192.0.2.1/${i}", 9000u64) }
+        // Stands in for `shop checkout`.
+        let _ = omashop.net.bg_cmd(99u64, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, ["touch", mark.clone()], 9000u64)
+        omashop.net.bg_shutdown()
+        assert omashop.net.now_unix_secs() - start < 5u64
+        assert std.sys.Fs.exists(mark) catch { _ => false }
+    }
+}
+
+test "safety 12: a photo that failed is asked for again later" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        assert ask_for_photo(mut t.s, "u") && !ask_for_photo(mut t.s, "u")
+        t.jobs.insert(5u64, JobMeta { job_id: 5u64, tag: "u", extra: "", append: false })
+        t_answer(mut t, 5u64, omashop.net.JOB_IMAGE, -128i64, "")
+        assert !ask_for_photo(mut t.s, "u")
+        t.s.now_s += PHOTO_RETRY_SECS
+        assert ask_for_photo(mut t.s, "u") && !ask_for_photo(mut t.s, "u")
+    }
+}

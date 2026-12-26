@@ -33,6 +33,10 @@ foreground = "#4c4f69"
 test "format_money and extract_host and url_encode and image_url work cleanly" {
     assert omashop.model.format_money(2995u64, "USD") == "$29.95"
     assert omashop.model.format_money(4000u64, "USD") == "$40"
+    // Scripts read the CLI's prices; only the window groups thousands.
+    assert omashop.model.format_money(149500u64, "USD") == "$1495"
+    assert omashop.model.display_money(149500u64, "USD") == "$1,495"
+    assert omashop.model.display_money(100205u64, "CAD") == "CA$1,002.05"
     assert omashop.model.format_money(8005u64, "CAD") == "CA$80.05"
     assert omashop.model.extract_host("https://store.example.com/cart/1:1?shcgid=1") == "store.example.com"
     assert omashop.model.url_encode("rain jacket & coat") == "rain%20jacket%20%26%20coat"
@@ -123,6 +127,7 @@ test "reducer filters curated picks, manages bag quantities, and blocks double c
     assert s.bag[0u64].quantity == 2u64
 
     // Double complete_checkout submit must be blocked while checkout_submitting is true
+    s.overlay = .Checkout
     s.checkout = .Some(omashop.model.CheckoutSession {
         checkout_id: "co_1"
         shop_domain: "manta.com"
@@ -400,5 +405,10 @@ test "every theme's quiet text reads on its background" {
         let p = omashop.theme.parse_colors_toml("mode = \"${mode}\"\nbackground = \"${bg}\"\nforeground = \"${fg}\"\nyellow = \"#e0af68\"\n", 0.0)
         assert omashop.theme.contrast(p.muted, p.bg) >= 4.5
         assert omashop.theme.contrast(p.yellow_text, p.bg) >= 4.5
+    }
+    // Text on the solid button, over accents light and dark (rose-pine's is the third).
+    for accent in ["#7aa2f7", "#1e66f5", "#56949f", "#82fb9c", "#7daea3", "#6e6e6e"] {
+        let p = omashop.theme.parse_colors_toml("background = \"#faf4ed\"\naccent = \"${accent}\"\n", 0.0)
+        assert omashop.theme.contrast(p.accent_fg, p.accent) >= 4.5
     }
 }

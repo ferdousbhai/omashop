@@ -43,6 +43,12 @@ pub extern service RawNet {
 
     fn open_url(url: [u8]) -> i32 = "omashop_open_url"
 
+    fn add_display_font() -> i32 = "omashop_add_display_font"
+
+    fn watch_dir(path: [u8]) -> i32 = "omashop_watch_dir"
+
+    fn watch_drain(fd: i32) = "omashop_watch_drain"
+
     fn unix_secs() -> u64 = "omashop_unix_secs"
 }
 

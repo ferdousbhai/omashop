@@ -85,7 +85,8 @@ jobs:
           install -m755 vendor/ui/vendor/lib/libwgpu_native.so "dist/${stage}/libwgpu_native.so"
           install -m644 share/omashop.desktop "dist/${stage}/omashop.desktop"
           install -m644 share/omashop.svg "dist/${stage}/omashop.svg"
-          install -m644 LICENSE "dist/${stage}/LICENSE"
+          # The Linux binary carries the Instrument Serif font.
+          cat LICENSE share/fonts/OFL.txt > "dist/${stage}/LICENSE"
           tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
           ls -lh "dist/${stage}.tar.gz"
 

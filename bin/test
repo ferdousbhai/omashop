@@ -6,9 +6,33 @@ cd "$ROOT"
 if [ ! -d .blood/pkgs ]; then
   blood pkg fetch
 fi
-blood test omashop.tests --engine vm "$@"
-# Input tests drive a headless window, which the VM cannot host.
+# Tests read and write the cache and the watchlist: give them empty ones. Blood keeps its packages there too.
+scratch="$(mktemp -d)"
+mkdir -p "$scratch/cache" "${XDG_CACHE_HOME:-$HOME/.cache}/blood"
+ln -s "${XDG_CACHE_HOME:-$HOME/.cache}/blood" "$scratch/cache/blood"
+trap 'rm -rf "$scratch"' EXIT
+export XDG_CACHE_HOME="$scratch/cache" XDG_DATA_HOME="$scratch/data" XDG_STATE_HOME="$scratch/state"
+# A filter such as `-k name` may match in one suite only, so a suite without a match is not a failure.
+ran=0
+suite() {
+  local out rc=0
+  out="$("$@" 2>&1)" || rc=$?
+  printf '%s\n' "$out"
+  if [ "$rc" -ne 0 ]; then
+    [[ "$out" == *"no matching tests"* ]] && return 0
+    exit "$rc"
+  fi
+  ran=1
+}
+suite blood test omashop.tests --engine vm "$@"
+# Input and runner tests drive a headless window or real worker threads, which the VM cannot host.
 if [ "$(uname -s)" = "Linux" ]; then
   bin/setup-wgpu
-  BLOOD_TEST_COHORT=0 LD_LIBRARY_PATH="$ROOT/vendor/ui/vendor/lib" blood test omashop.input_tests --engine native "$@"
+  export BLOOD_TEST_COHORT=0 LD_LIBRARY_PATH="$ROOT/vendor/ui/vendor/lib"
+  suite blood test omashop.input_tests --engine native "$@"
+  suite blood test omashop.runner --engine native "$@"
+fi
+if [ "$ran" = 0 ]; then
+  echo "no matching tests" >&2
+  exit 1
 fi

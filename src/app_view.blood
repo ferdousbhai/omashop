@@ -15,7 +15,10 @@ pub struct Nav {
     pub reveal: bool = false
     /// The selection is in the first row, so revealing it shows what is above the grid too.
     pub first_row: bool = false
-    /// The selected card, or the way back from an open product. Holds the keyboard focus.
+    /// The cards on screen, so that focusing one with Tab selects it.
+    pub cards: Vec<ui.Id> = []
+    /// What holds the keyboard focus: the selected card, the way back from an open product, or the
+    /// first thing to do on a page without a gallery.
     pub selected: ui.Id = ui.Id.none()
     pub field: ui.Id = ui.Id.none()
 }
@@ -31,9 +34,15 @@ priv struct Kit {
     p: omashop.theme.Palette
     vw: f32
     vh: f32
+    /// Text size on this page: an open product grows with the window.
+    scale: f32
+    name_font: ui.Font
+    link_font: ui.Font
+    text_link_font: ui.Font
     gutter: f32
     title: ui.StyleId
     heading: ui.StyleId
+    sheet: ui.StyleId
     lead: ui.StyleId
     name: ui.StyleId
     body: ui.StyleId
@@ -45,18 +54,22 @@ priv struct Kit {
     primary: ui.StyleId
     soft: ui.StyleId
     soft_on: ui.StyleId
+    option: ui.StyleId
+    option_on: ui.StyleId
+    under: ui.StyleId
     field: ui.StyleId
     field_empty: ui.StyleId
     text_link: ui.StyleId
     photo: ui.StyleId
     empty_photo: ui.StyleId
     ring: ui.StyleId
-    ring_gap: ui.StyleId
     hover: ui.StyleId
 }
 
 priv const FIELD: str = "query"
 priv const GAP: f32 = 16.0
+/// Room around every photo for the selection ring, so marking one moves nothing.
+priv const RING: f32 = 4.0
 /// Side padding of a text link, which rows pull back so the words line up with the photos.
 priv const LINK_PAD: f32 = 9.0
 
@@ -66,6 +79,8 @@ priv fn Kit.new(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) ->
     let medium = s.face + 1u8
     let semibold = s.face + 2u8
     let radius = std.num.max(p.radius, 2.0)
+    let z = if s.viewing { std.num.clamp(std.num.min(v.width() / 1280.0, v.height() / 800.0), 1.0, 1.3) } else { 1.0 }
+    let name_font = ui.Font { size_pt: 13.5, face: medium }
     let link = ui.Style {
         pad: ui.Insets.xy(LINK_PAD, 6.0)
         radius
@@ -84,19 +99,28 @@ priv fn Kit.new(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) ->
     }
     let field = ui.Style { pad: ui.Insets.xy(12.0, 6.0), font: ui.Font { size_pt: 13.0, face: regular }, ..soft }
     let photo = ui.Style { radius, clip_children: true }
+    let text_link = ui.Style { pad: ui.Insets.xy(0.0, 6.0), font: ui.Font { size_pt: 13.0 * z, face: medium }, ..link }
+    let option = ui.Style { pad: ui.Insets.xy(10.0, 6.0), border_w: 1.0, border: .Some(p.border), color: .Some(p.fg), ..text_link }
+    let display_face = if s.display_face == ui.FACE_SEMIBOLD { semibold } else { s.display_face }
+    let display_z: f32 = if s.display_face == ui.FACE_SEMIBOLD { 1.0 } else { 1.3 }
     Kit {
         p
+        scale: z
+        name_font
+        link_font: link.font
+        text_link_font: text_link.font
         vw: v.width()
         vh: v.height()
         gutter: if v.width() < 1000.0 { 20.0 } else { 28.0 }
-        title: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 28.0, face: semibold } })
-        heading: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 14.0, face: semibold } })
-        lead: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 15.5, face: regular } })
-        name: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 13.5, face: medium } })
-        body: v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 13.5, face: regular } })
-        quiet: v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 12.5, face: regular } })
-        warn: v.style(ui.Style { color: .Some(p.yellow_text), font: ui.Font { size_pt: 12.5, face: medium } })
-        price: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 24.0, face: medium } })
+        title: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 28.0 * z * display_z, face: display_face } })
+        sheet: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 18.0 * display_z, face: display_face } })
+        heading: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 14.0 * z, face: semibold } })
+        lead: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 15.5 * z, face: regular } })
+        name: v.style(ui.Style { color: .Some(p.fg_bright), font: name_font })
+        body: v.style(ui.Style { color: .Some(p.fg), font: ui.Font { size_pt: 13.5 * z, face: regular } })
+        quiet: v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 12.5 * z, face: regular } })
+        warn: v.style(ui.Style { color: .Some(p.yellow_text), font: ui.Font { size_pt: 12.5 * z, face: medium } })
+        price: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 24.0 * z * display_z, face: display_face } })
         link: v.style(link)
         link_on: v.style(ui.Style { color: .Some(p.fg_bright), font: ui.Font { size_pt: 13.0, face: semibold }, ..link })
         primary: v.style(ui.Style {
@@ -105,20 +129,83 @@ priv fn Kit.new(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>) ->
             hover_bg: .Some(ui.Color.mix_srgb(p.accent, p.fg_bright, 0.18))
             color: .Some(p.accent_fg)
             hover_color: .Some(p.accent_fg)
-            font: ui.Font { size_pt: 13.0, face: semibold }
+            font: ui.Font { size_pt: 13.0 * z, face: semibold }
             ..link
         })
+        option: v.style(option)
+        option_on: v.style(ui.Style { border: .Some(p.accent), color: .Some(p.fg_bright), ..option })
+        under: v.style(ui.Style { bg: .Some(p.accent) })
         soft: v.style(soft)
         soft_on: v.style(ui.Style { border_w: 1.5, border: .Some(p.accent), ..soft })
         field: v.style(field)
         field_empty: v.style(ui.Style { color: .Some(p.muted), ..field })
-        text_link: v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0), ..link })
+        text_link: v.style(text_link)
         photo: v.style(photo)
         empty_photo: v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(p.bg, p.fg, 0.07)), ..photo })
-        ring: v.style(ui.Style { radius, border_w: 3.0, border: .Some(p.accent) })
-        ring_gap: v.style(ui.Style { radius: std.num.max(radius - 3.0, 0.0), border_w: 2.0, border: .Some(p.bg) })
+        ring: v.style(ui.Style { radius: radius + 2.0, border_w: 2.0, border: .Some(p.accent) })
         hover: v.style(ui.Style { radius, border_w: 2.0, border: .Some(ui.Color.clear()), hover_border: .Some(p.muted), inherit_hover: true })
     }
+}
+
+/// One quiet text control. `wrapped` lays a run of them out.
+priv struct Act {
+    key: str
+    label: str
+    msg: omashop.state.Msg
+    on: bool = false
+}
+
+/// Text controls in a row that breaks into more rows before any label would be cut short.
+priv fn wrapped(k: Kit, mut v: ui.View<omashop.state.Msg>, name: str, width: f32, padded: bool, acts: Vec<Act>) {
+    let gap: f32 = if padded { 0.0 } else { 18.0 }
+    let rows: Vec<u64> = [0u64]
+    let used: f32 = 0.0
+    for i in 0..acts.len() {
+        let w = if padded {
+            v.measure_text(acts[i].label, ui.Font { face: k.link_font.face + 1u8, ..k.link_font }) + 2.0 * LINK_PAD + 1.0
+        } else { v.measure_text(acts[i].label, k.text_link_font) + 1.0 }
+        if used > 0.0 && used + gap + w > width {
+            rows.push(i)
+            used = 0.0
+        }
+        used += w + (if used > 0.0 { gap } else { 0.0 })
+    }
+    v.col(name, ui.Box { w: .Hug }) { mut v =>
+        for r in 0..rows.len() {
+            let end = if r + 1u64 < rows.len() { rows[r + 1u64] } else { acts.len() }
+            v.row_ix(r, ui.Box { w: .Hug, align: .Center, gap }) { mut v =>
+                for i in rows[r]..end {
+                    let a = acts[i]
+                    press(mut v, a.key, a.label, if !padded { k.text_link } else if a.on { k.link_on } else { k.link }, a.msg.clone())
+                }
+            }
+        }
+    }
+}
+
+/// `text` cut after a whole word to what fits two lines of `width`.
+priv fn two_lines(mut v: ui.View<omashop.state.Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let words = text.split(" ")
+    let first = ""
+    let i: u64 = 0u64
+    while i < words.len() {
+        let next = if first.is_empty() { words[i].clone() } else { "${first} ${words[i]}" }
+        if !first.is_empty() && v.measure_text(next, font) > width { break }
+        first = next
+        i += 1u64
+    }
+    let second = ""
+    while i < words.len() {
+        let next = if second.is_empty() { words[i].clone() } else { "${second} ${words[i]}" }
+        let last = i + 1u64 == words.len()
+        if v.measure_text(if last { next.clone() } else { "${next}…" }, font) > width {
+            return if second.is_empty() { "${first}…" } else { "${first} ${second}…" }
+        }
+        second = next
+        i += 1u64
+    }
+    text.clone()
 }
 
 /// A button that also answers Enter when focused, which the gallery otherwise takes.
@@ -136,7 +223,8 @@ priv fn columns(k: Kit, tile: f32, most: u64) -> u64 {
     std.num.clamp(n, 1u64, most)
 }
 
-priv fn column_w(k: Kit, cols: u64) -> f32 {
+/// Width of one photo in a gallery of `cols`.
+priv fn photo_w(k: Kit, cols: u64) -> f32 {
     (k.vw - 2.0 * k.gutter - GAP * (cols - 1u64).to_f32()) / cols.to_f32()
 }
 
@@ -146,7 +234,7 @@ priv fn tracks(cols: u64) -> Vec<ui.GridTrack> { [ui.GridTrack.Fr { n: 1.0 } for
 priv fn photo(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, name: str, url: str, side: f32, px: u64) {
     let key = omashop.model.image_url(url, px)
     let size = ui.Size { w: side, h: side }
-    let id = s.image_ids.lookup(key) ?? (s.image_ids.lookup(omashop.model.image_url(url, omashop.photo.TILE_PX)) ?? ui.ImageId.none())
+    let id = s.image_ids.lookup(key) ?? (s.image_ids.lookup(omashop.model.image_url(url, omashop.photo.TILE_WIDTH)) ?? ui.ImageId.none())
     if id.is_none() {
         v.rect(name, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: k.empty_photo })
     } else {
@@ -155,16 +243,28 @@ priv fn photo(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Ms
     if !url.is_empty() { nav.photos.push(PhotoAt { id: v.last_id(), key }) }
 }
 
-priv fn ring(k: Kit, mut v: ui.View<omashop.state.Msg>, on: bool) {
-    if on {
-        v.col("ring", ui.Box { w: .Fill, h: .Fill, style: k.ring }) { mut v =>
-            v.col("pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }) { mut v =>
-                v.rect("gap", ui.Box { w: .Fill, h: .Fill, style: k.ring_gap })
+/// The photos of a gallery card, one or a stack's three, with the selection ring in the room around them.
+priv fn framed(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, urls: Vec<str>, w: f32, on: bool) {
+    // One large photo and two small ones make a 3:2 tile.
+    let small = (w - 4.0) / 3.0
+    let large = if urls.len() == 1u64 { w } else { 2.0 * small + 2.0 }
+    v.stack("photo", ui.Box { w: .Fixed { pt: w + 2.0 * RING }, h: .Fixed { pt: large + 2.0 * RING } }) { mut v =>
+        v.row("inset", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets.all(RING) }) { mut v =>
+            photo(s, k, mut v, mut nav, "a", urls[0u64], large, omashop.photo.TILE_WIDTH)
+            if urls.len() == 3u64 {
+                v.col("two", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                    photo(s, k, mut v, mut nav, "b", urls[1u64], small, omashop.photo.TILE_WIDTH)
+                    photo(s, k, mut v, mut nav, "c", urls[2u64], small, omashop.photo.TILE_WIDTH)
+                }
             }
         }
-    } else {
-        v.rect("hover", ui.Box { w: .Fill, h: .Fill, style: k.hover })
+        v.rect("ring", ui.Box { w: .Fill, h: .Fill, style: if on { k.ring } else { k.hover } })
     }
+}
+
+/// Everything under a card's photo lines up with the photo, not with its ring.
+priv fn caption() -> ui.Box {
+    ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets { left: RING, top: 4.0, right: RING, bottom: 14.0 } }
 }
 
 /// One product in a gallery.
@@ -193,7 +293,7 @@ priv fn pick_card(s: omashop.state.AppState, p: omashop.model.Pick) -> Card {
 priv fn offer_card(s: omashop.state.AppState, o: omashop.model.SearchOffer) -> Card {
     Card {
         name: o.title.clone()
-        price: omashop.model.format_money(o.price_cents, o.currency)
+        price: omashop.model.display_money(o.price_cents, o.currency)
         why: o.merchant_name.clone()
         cost: o.shipping_summary.clone()
         image_url: o.image_url.clone()
@@ -204,23 +304,25 @@ priv fn offer_card(s: omashop.state.AppState, o: omashop.model.SearchOffer) -> C
 
 priv fn draw_card(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, at: u64, side: f32, c: Card) {
     let on = at == s.cursor().0
-    if on { nav.selected = v.id_at("card", at) }
-    v.col_at("card", at, ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets { bottom: 14.0 } }) { mut v =>
+    let id = v.id_at("card", at)
+    nav.cards.push(id)
+    if on { nav.selected = id }
+    v.col_at("card", at, ui.Box { w: .Fill }) { mut v =>
         v.on_click(.OpenItem { index: at })
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .OpenItem { index: at })
-        v.stack("photo", ui.Box { w: .Fill, h: .Fixed { pt: side } }) { mut v =>
-            photo(s, k, mut v, mut nav, "img", c.image_url, side, omashop.photo.TILE_PX)
-            ring(k, mut v, on)
-        }
-        v.row("head", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
-            v.text_box("name", c.name, .Fill, .Hug, k.name)
-            v.text("price", c.price, k.name)
-        }
-        if !c.why.is_empty() { v.text("why", c.why, k.quiet) }
-        v.row("foot", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
-            v.text_box("cost", c.cost, .Fill, .Hug, k.quiet)
-            if !c.available { v.text("state", "Out of stock", k.warn) }
-            else if c.watched { v.text("state", "Watching", k.quiet) }
+        framed(s, k, mut v, mut nav, [c.image_url.clone()], side, on && s.marked)
+        v.col("caption", caption()) { mut v =>
+            v.row("head", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                let room = side - v.measure_text(c.price, k.name_font) - 14.0
+                v.text_box("name", two_lines(mut v, c.name, k.name_font, room), .Fill, .Hug, k.name)
+                v.text("price", c.price, k.name)
+            }
+            if !c.why.is_empty() { v.text("why", c.why, k.quiet) }
+            v.row("foot", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                v.text_box("cost", c.cost, .Fill, .Hug, k.quiet)
+                if !c.available { v.text("state", "Out of stock", k.warn) }
+                else if c.watched { v.text("state", "Watching", k.quiet) }
+            }
         }
     }
 }
@@ -254,7 +356,7 @@ pub fn draw(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, mut na
                         draw_stacks(s, k, mut v, mut nav, cols)
                     }
                     .Search => draw_search(s, k, mut v, mut nav, cols)
-                    .Orders => draw_orders(s, k, mut v)
+                    .Orders => draw_orders(s, k, mut v, mut nav)
                 }
             }
         }
@@ -301,69 +403,101 @@ priv fn bind_keys(s: omashop.state.AppState, mut v: ui.View<omashop.state.Msg>, 
     for ch in [115u32, 83u32] { v.key(ui.KeyIn.Char { ch }, ctrl_shift, .SnipVisualSearch) }
 }
 
+/// The search field gets a row of its own when the tabs would squeeze it.
+priv fn narrow(k: Kit) -> bool { k.vw < 1000.0 }
+
 priv fn draw_header(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav) {
-    v.row("header", ui.Box { w: .Fill, align: .Center, gap: 2.0, pad: ui.Insets { left: k.gutter - LINK_PAD, top: 14.0, right: k.gutter - LINK_PAD, bottom: 6.0 } }) { mut v =>
-        for t in [(omashop.state.Tab.Curated, "Curated"), (omashop.state.Tab.Stacks, "Stacks"), (omashop.state.Tab.Search, "Search"), (omashop.state.Tab.Orders, "Orders")] {
-            press(mut v, t.1, t.1, if s.tab == t.0 { k.link_on } else { k.link }, .SelectTab { tab: t.0 })
-        }
-        v.row("find", ui.Box { w: .Fill, max_w: 640.0, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            nav.field = v.scope_id().child(FIELD)
-            let value = match s.tab {
-                .Curated => s.curated_filter.clone()
-                .Search => s.search_query.clone()
-                _ => s.orders_query.clone()
-            }
-            let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: if value.is_empty() { k.field_empty } else { k.field } }
-            match s.tab {
-                .Curated => v.field(FIELD, "Search ${s.picks.len()} picks", value, spec, { move txt => .SetCuratedFilter { text: move txt } })
-                .Search => {
-                    v.field(FIELD, "Search all of Shopify", value, spec, { move txt => .SetSearchQuery { text: move txt } })
-                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SubmitSearch)
-                    if !s.viewing { press(mut v, "go", if s.loading_search { "Searching" } else { "Search" }, k.primary, .RunSearch) }
+    v.col("header", ui.Box { w: .Fill, gap: 6.0, pad: ui.Insets { left: k.gutter - LINK_PAD, top: 14.0, right: k.gutter - LINK_PAD, bottom: 6.0 } }) { mut v =>
+        v.row("tabs", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            for t in [(omashop.state.Tab.Curated, "Curated"), (omashop.state.Tab.Stacks, "Stacks"), (omashop.state.Tab.Search, "Search"), (omashop.state.Tab.Orders, "Orders")] {
+                let on = s.tab == t.0
+                v.stack("tab-${t.1}", ui.Box { w: .Hug }) { mut v =>
+                    press(mut v, "tab", t.1, if on { k.link_on } else { k.link }, .SelectTab { tab: t.0 })
+                    if on {
+                        v.col("line", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(LINK_PAD, 0.0) }) { mut v =>
+                            v.rect("ink", ui.Box { w: .Fill, h: .Fixed { pt: 2.0 }, style: k.under })
+                        }
+                    }
                 }
-                .Orders => if s.account.signed_in {
-                    v.field(FIELD, "Search orders", value, spec, { move txt => .SetOrdersQuery { text: move txt } })
-                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .RefreshOrders)
-                }
-                .Stacks => {}
             }
+            if !narrow(k) { draw_field(s, k, mut v, mut nav) }
+            v.space()
+            let watching = if s.unread_alerts > 0u64 { "Watching ${s.watchlist.len()}, ${s.unread_alerts} new" } else { counted("Watching", s.watchlist.len()) }
+            press(mut v, "watch", watching, if s.unread_alerts > 0u64 { k.link_on } else { k.link }, .OpenOverlay { overlay: .Watchlist })
+            press(mut v, "bag", counted("Bag", s.bag_total_qty()), k.link, .OpenOverlay { overlay: .Bag })
+            press(mut v, "account", "Account", k.link, .OpenOverlay { overlay: .Account })
+            press(mut v, "help", "?", k.link, .ToggleHelp)
         }
-        v.space()
-        let watching = if s.unread_alerts > 0u64 { "Watching ${s.watchlist.len()}, ${s.unread_alerts} new" } else { "Watching ${s.watchlist.len()}" }
-        press(mut v, "watch", watching, if s.unread_alerts > 0u64 { k.link_on } else { k.link }, .OpenOverlay { overlay: .Watchlist })
-        press(mut v, "bag", "Bag ${s.bag_total_qty()}", k.link, .OpenOverlay { overlay: .Bag })
-        press(mut v, "account", "Account", k.link, .OpenOverlay { overlay: .Account })
-        press(mut v, "help", "?", k.link, .ToggleHelp)
+        if narrow(k) { draw_field(s, k, mut v, mut nav) }
     }
 }
 
-/// The row under the header: this view's filters or its way back, then what the last action did.
-priv fn toolbar(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, body: |mut ui.View<omashop.state.Msg>| -> ()) {
-    v.row("toolbar", ui.Box { w: .Fill, align: .Center, pad: ui.Insets { left: k.gutter - LINK_PAD, right: k.gutter, bottom: 8.0 } }) { mut v =>
-        body(mut v)
-        v.space()
-        if !s.status_line.is_empty() { v.text("status", s.status_line, k.quiet) }
+priv fn counted(label: str, n: u64) -> str { if n == 0u64 { label.clone() } else { "${label} ${n}" } }
+
+priv fn draw_field(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav) {
+    if s.tab == .Stacks || (s.tab == .Orders && !s.account.signed_in) { return }
+    let wide = narrow(k)
+    v.row("find", ui.Box { w: .Fill, max_w: if wide { k.vw } else { 640.0 }, pad: ui.Insets.xy(if wide { LINK_PAD } else { 12.0 }, 0.0) }) { mut v =>
+        nav.field = v.scope_id().child(FIELD)
+        let value = match s.tab {
+            .Curated => s.curated_filter.clone()
+            .Search => s.search_query.clone()
+            _ => s.orders_query.clone()
+        }
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: if value.is_empty() { k.field_empty } else { k.field } }
+        match s.tab {
+            .Curated => v.field(FIELD, "Search ${s.picks.len()} picks", value, spec, { move txt => .SetCuratedFilter { text: move txt } })
+            .Search => {
+                v.field(FIELD, "Search all of Shopify", value, spec, { move txt => .SetSearchQuery { text: move txt } })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SubmitSearch)
+            }
+            _ => {
+                v.field(FIELD, "Search orders", value, spec, { move txt => .SetOrdersQuery { text: move txt } })
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .RefreshOrders)
+            }
+        }
+    }
+}
+
+/// Under the header: this view's filters or its way back, then what the last action did.
+priv fn toolbar(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, left: Vec<Act>, right: Vec<Act>) {
+    let room = k.vw - 2.0 * k.gutter + LINK_PAD
+    v.col("toolbar", ui.Box { w: .Fill, pad: ui.Insets { left: k.gutter - LINK_PAD, right: k.gutter - LINK_PAD, bottom: 8.0 } }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            wrapped(k, mut v, "left", room, true, left)
+            v.space()
+            if !narrow(k) {
+                if !s.status_line.is_empty() { v.text("status", s.status_line, k.quiet) }
+                wrapped(k, mut v, "right", room, true, right)
+            }
+        }
+        if narrow(k) {
+            wrapped(k, mut v, "right", room, true, right)
+            if !s.status_line.is_empty() {
+                v.row("said", ui.Box { w: .Fill, pad: ui.Insets.xy(LINK_PAD, 4.0) }) { mut v => v.text("status", s.status_line, k.quiet) }
+            }
+        }
     }
 }
 
 priv fn gallery(k: Kit) -> ui.Box {
-    ui.Box { w: .Fill, h: .Fill, gap: GAP, pad: ui.Insets { left: k.gutter, right: k.gutter, bottom: k.gutter } }
+    ui.Box { w: .Fill, h: .Fill, gap: GAP, pad: ui.Insets { left: k.gutter - RING, right: k.gutter - RING, bottom: k.gutter } }
 }
 
 priv fn draw_curated(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, cols: u64) {
-    toolbar(s, k, mut v) { mut v =>
-        for i in 0..omashop.state.CATEGORY_LABELS.len {
-            press(mut v, omashop.state.CATEGORY_LABELS[i], omashop.state.CATEGORY_LABELS[i], if s.category_idx == i { k.link_on } else { k.link }, .SelectCategory { index: i })
-        }
+    let cats: Vec<Act> = []
+    for i in 0..omashop.state.CATEGORY_LABELS.len {
+        cats.push(Act { key: "category-${i}", label: omashop.state.CATEGORY_LABELS[i].clone(), msg: .SelectCategory { index: i }, on: s.category_idx == i })
     }
+    toolbar(s, k, mut v, cats, [])
     nav.scroll = v.scope_id().child("curated")
     v.scroll("curated", gallery(k)) { mut v =>
         if s.filtered_indices.is_empty() {
             v.text("empty", if s.picks.is_empty() { "Loading picks" } else { "No picks match. The Search tab covers all of Shopify." }, k.body)
         }
-        v.grid("grid", ui.Box { w: .Fill, gap: GAP }, tracks(cols)) { mut v =>
+        v.grid("grid", ui.Box { w: .Fill, gap: GAP - 2.0 * RING }, tracks(cols)) { mut v =>
             for pos in 0..s.filtered_indices.len() {
-                draw_card(s, k, mut v, mut nav, pos, column_w(k, cols), pick_card(s, s.picks[s.filtered_indices[pos]]))
+                draw_card(s, k, mut v, mut nav, pos, photo_w(k, cols), pick_card(s, s.picks[s.filtered_indices[pos]]))
             }
         }
     }
@@ -375,36 +509,28 @@ priv fn savings_line(st: omashop.model.Stack) -> str {
 }
 
 priv fn draw_stacks(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, cols: u64) {
-    toolbar(s, k, mut v) { _ => {} }
-    let w = column_w(k, cols)
-    // One large photo and two small ones, which together make a 3:2 tile.
-    let small = (w - 4.0) / 3.0
-    let large = small * 2.0 + 2.0
+    toolbar(s, k, mut v, [], [])
+    let w = photo_w(k, cols)
     nav.scroll = v.scope_id().child("stacks")
     v.scroll("stacks", gallery(k)) { mut v =>
         if s.stacks.is_empty() { v.text("empty", if s.loading_stacks { "Loading stacks" } else { "No stacks yet" }, k.body) }
-        v.grid("grid", ui.Box { w: .Fill, gap: GAP }, tracks(cols)) { mut v =>
+        v.grid("grid", ui.Box { w: .Fill, gap: GAP - 2.0 * RING }, tracks(cols)) { mut v =>
             for i in 0..s.stacks.len() {
                 let st = s.stacks[i]
-                if i == s.selected_stack_idx { nav.selected = v.id_at("card", i) }
-                v.col_at("card", i, ui.Box { w: .Fill, gap: 3.0, pad: ui.Insets { bottom: 14.0 } }) { mut v =>
+                let id = v.id_at("card", i)
+                nav.cards.push(id)
+                if i == s.selected_stack_idx { nav.selected = id }
+                v.col_at("card", i, ui.Box { w: .Fill }) { mut v =>
                     v.on_click(.OpenItem { index: i })
                     v.on_key(ui.KeyIn.Enter, ui.Mods {}, .OpenItem { index: i })
-                    v.stack("photo", ui.Box { w: .Fill, h: .Fixed { pt: large } }) { mut v =>
-                        v.row("three", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
-                            photo(s, k, mut v, mut nav, "a", stack_photo(s, st, 0u64), large, omashop.photo.TILE_PX)
-                            v.col("two", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                                photo(s, k, mut v, mut nav, "b", stack_photo(s, st, 1u64), small, omashop.photo.TILE_PX)
-                                photo(s, k, mut v, mut nav, "c", stack_photo(s, st, 2u64), small, omashop.photo.TILE_PX)
-                            }
+                    framed(s, k, mut v, mut nav, [stack_photo(s, st, 0u64), stack_photo(s, st, 1u64), stack_photo(s, st, 2u64)], w, i == s.selected_stack_idx && s.marked)
+                    v.col("caption", caption()) { mut v =>
+                        v.row("head", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                            v.text_box("name", st.name, .Fill, .Hug, k.name)
+                            v.text("price", st.total_formatted, k.name)
                         }
-                        ring(k, mut v, i == s.selected_stack_idx)
+                        v.text("saves", savings_line(st), k.quiet)
                     }
-                    v.row("head", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { top: 8.0 } }) { mut v =>
-                        v.text_box("name", st.name, .Fill, .Hug, k.name)
-                        v.text("price", st.total_formatted, k.name)
-                    }
-                    v.text("saves", savings_line(st), k.quiet)
                 }
             }
         }
@@ -416,52 +542,49 @@ priv fn stack_photo(s: omashop.state.AppState, st: omashop.model.Stack, at: u64)
 }
 
 priv fn draw_stack(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, st: omashop.model.Stack, cols: u64) {
-    toolbar(s, k, mut v) { mut v => press(mut v, "back", "All stacks", k.link, .Back) }
+    toolbar(s, k, mut v, [Act { key: "back", label: "All stacks", msg: .Back }], [])
     nav.scroll = v.scope_id().child(st.slug)
     v.scroll(st.slug, gallery(k)) { mut v =>
-        v.row("about", ui.Box { w: .Fill, gap: 48.0, align: .End, pad: ui.Insets { top: 4.0, bottom: 12.0 } }) { mut v =>
-            v.col("text", ui.Box { w: .Fill, max_w: 640.0, gap: 8.0 }) { mut v =>
-                v.text("name", st.name, k.title)
-                v.text("summary", st.summary, k.body)
-            }
-            v.col("cost", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                v.text("total", st.total_formatted, k.price)
-                v.text("saves", savings_line(st), k.quiet)
-            }
+        v.col("about", ui.Box { w: .Fill, gap: 8.0, max_w: 720.0, pad: ui.Insets { left: RING, top: 4.0, right: RING, bottom: 12.0 } }) { mut v =>
+            v.text("name", st.name, k.title)
+            v.text("summary", st.summary, k.body)
+            v.text("total", st.total_formatted, k.price)
+            v.text("saves", savings_line(st), k.quiet)
         }
-        v.grid("grid", ui.Box { w: .Fill, gap: GAP }, tracks(cols)) { mut v =>
-            for i in 0..st.pick_slugs.len() {
-                if s.pick_by_slug(st.pick_slugs[i]) is .Some(ix) {
-                    draw_card(s, k, mut v, mut nav, i, column_w(k, cols), pick_card(s, s.picks[ix]))
-                }
+        v.grid("grid", ui.Box { w: .Fill, gap: GAP - 2.0 * RING }, tracks(cols)) { mut v =>
+            let picks = s.stack_picks(s.selected_stack_idx)
+            for i in 0..picks.len() {
+                draw_card(s, k, mut v, mut nav, i, photo_w(k, cols), pick_card(s, s.picks[picks[i]]))
             }
         }
     }
 }
 
 priv fn draw_search(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, cols: u64) {
-    toolbar(s, k, mut v) { mut v =>
-        let limits = [0u64, 2500u64, 5000u64, 10000u64, 25000u64]
-        let next = 0u64
-        for i in 0..4u64 { if s.search_max_price_cents == limits[i] { next = limits[i + 1u64] } }
-        let sort = match s.search_sort {
-            .Relevance => "Best match first"
-            .PriceAsc => "Cheapest first"
-            .PriceDesc => "Priciest first"
-        }
-        let price = if s.search_max_price_cents == 0u64 { "Any price" } else { "Up to ${omashop.model.format_money(s.search_max_price_cents, s.currency)}" }
-        press(mut v, "animal-free", if s.search_animal_free { "Animal-free only" } else { "All products" }, k.link, .ToggleAnimalFree)
-        press(mut v, "price", price, k.link, .SetSearchMaxPrice { cents: next })
-        press(mut v, "sort", sort, k.link, .CycleSearchSort)
-        press(mut v, "country", "Ships to ${s.country}", k.link, .CycleCountry)
-        press(mut v, "paste", "Paste photo", k.link, .PasteVisualSearch)
-        press(mut v, "snip", "Snip screen", k.link, .SnipVisualSearch)
+    let limits = [0u64, 2500u64, 5000u64, 10000u64, 25000u64]
+    let next = 0u64
+    for i in 0..4u64 { if s.search_max_price_cents == limits[i] { next = limits[i + 1u64] } }
+    let sort = match s.search_sort {
+        .Relevance => "best match"
+        .PriceAsc => "cheapest first"
+        .PriceDesc => "priciest first"
     }
+    let price = if s.search_max_price_cents == 0u64 { "any" } else { "up to ${omashop.model.display_money(s.search_max_price_cents, s.currency)}" }
+    // An empty page offers the photo actions itself.
+    let idle = s.search_offers.is_empty() && !s.loading_search && s.searched is .None && s.search_image_b64.is_empty() && s.search_like_id.is_empty()
+    let photo_acts: Vec<Act> = [Act { key: "paste", label: "Paste photo", msg: .PasteVisualSearch }, Act { key: "snip", label: "Snip screen", msg: .SnipVisualSearch }]
+    toolbar(s, k, mut v, [
+        Act { key: "animal-free", label: if s.search_animal_free { "Products: animal-free" } else { "Products: all" }, msg: .ToggleAnimalFree },
+        Act { key: "price", label: "Price: ${price}", msg: .SetSearchMaxPrice { cents: next } },
+        Act { key: "sort", label: "Sort: ${sort}", msg: .CycleSearchSort },
+        Act { key: "country", label: "Ships to ${s.country}", msg: .CycleCountry },
+    ], if idle { [] } else { photo_acts })
+    nav.selected = nav.field
     nav.scroll = v.scope_id().child("search")
     v.scroll("search", gallery(k)) { mut v =>
         let like = if !s.search_image_b64.is_empty() { s.search_image_label } else { s.search_like_label }
         if !like.is_empty() {
-            v.row("like", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+            v.row("like", ui.Box { w: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(RING, 0.0) }) { mut v =>
                 if s.image_ids.lookup(s.search_image_preview_key) is .Some(id) {
                     v.image_styled("img", ui.Size { w: 48.0, h: 48.0 }, id, k.photo)
                 }
@@ -469,12 +592,22 @@ priv fn draw_search(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.st
                 press(mut v, "clear", "Clear", k.link, .ClearVisualSearch)
             }
         }
-        if s.search_offers.is_empty() {
-            v.text("empty", if s.loading_search { "Searching Shopify" } else if !s.searched_query.is_empty() { "Nothing found. Try fewer words or a wider filter." } else { "Search by name, or by a photo you paste or snip from the screen." }, k.body)
+        if idle {
+            v.col("start", ui.Box { w: .Fill, gap: 16.0, pad: ui.Insets.xy(RING, 8.0) }) { mut v =>
+                v.text("how", "Type what you are after and press Enter, or search with a photo.", k.body)
+                v.row("photo", ui.Box { w: .Fill, align: .Center, gap: 18.0 }) { mut v =>
+                    press(mut v, "paste", "Paste photo", k.primary, .PasteVisualSearch)
+                    press(mut v, "snip", "Snip screen", k.text_link, .SnipVisualSearch)
+                }
+            }
+        } else if s.loading_search && !s.search_offers.is_empty() {
+            v.text("busy", "Searching", k.quiet)
+        } else if s.search_offers.is_empty() {
+            v.text("empty", if s.loading_search { "Searching Shopify" } else { "Nothing found. Try fewer words or a wider filter." }, k.body)
         }
-        v.grid("grid", ui.Box { w: .Fill, gap: GAP }, tracks(cols)) { mut v =>
+        v.grid("grid", ui.Box { w: .Fill, gap: GAP - 2.0 * RING }, tracks(cols)) { mut v =>
             for i in 0..s.search_offers.len() {
-                draw_card(s, k, mut v, mut nav, i, column_w(k, cols), offer_card(s, s.search_offers[i]))
+                draw_card(s, k, mut v, mut nav, i, photo_w(k, cols), offer_card(s, s.search_offers[i]))
             }
         }
         if !s.search_next_cursor.is_empty() { press(mut v, "more", "Show more", k.soft, .LoadMoreSearch) }
@@ -489,7 +622,7 @@ priv fn section(k: Kit, mut v: ui.View<omashop.state.Msg>, title: str, text: str
     }
 }
 
-/// The full view of one product: its photo on the left, everything about it on the right.
+/// The full view of one product: its photo, then everything about it beside or below.
 priv fn draw_product(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, it: omashop.state.Item) {
     let off = it.offer
     let back = match s.tab {
@@ -497,82 +630,113 @@ priv fn draw_product(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.s
         .Search => "Results"
         _ => "All picks"
     }
-    nav.selected = v.scope_id().child("toolbar").child("back")
-    toolbar(s, k, mut v) { mut v => press(mut v, "back", back, k.link, .Back) }
-    let side = std.num.min(k.vh - 92.0 - k.gutter, (k.vw - 2.0 * k.gutter) * 0.54)
-    v.row("product", ui.Box { w: .Fill, h: .Fill, gap: if k.vw < 1000.0 { 24.0 } else { 40.0 }, pad: ui.Insets { left: k.gutter } }) { mut v =>
-        photo(s, k, mut v, mut nav, "hero", off.image_url, side, omashop.photo.HERO_PX)
-        let key = "text-${it.watch_key()}"
+    toolbar(s, k, mut v, [Act { key: "back", label: back, msg: .Back }], [])
+    let key = "text-${it.watch_key()}"
+    let inner = k.vw - 2.0 * k.gutter
+    if k.vw < 800.0 {
         nav.scroll = v.scope_id().child(key)
-        v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 20.0, max_w: 620.0, pad: ui.Insets { right: k.gutter, bottom: k.gutter } }) { mut v =>
-            let pick: Option<u64> = s.selected_pick_index()
-            v.col("head", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
-                v.text("name", off.title, k.title)
-                if pick is .Some(i) { v.text("verdict", s.picks[i].verdict, k.lead) }
-            }
-            v.col("cost", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                v.row("line", ui.Box { w: .Fill, align: .Baseline, gap: 12.0 }) { mut v =>
-                    v.text("price", omashop.model.format_money(off.price_cents, off.currency), k.price)
-                    if !off.available { v.text("stock", "Out of stock", k.warn) }
-                }
-                let cost = if pick is .Some(i) { s.picks[i].unit_cost_label.clone() } else { "" }
-                let rating = if off.rating_count > 0u64 { "Rated ${off.rating_value} by ${off.rating_count}" } else { "" }
-                v.text("terms", joined([cost, off.shipping_summary.clone(), rating], "  ·  "), k.quiet)
-                v.text("seller", "Sold by ${off.merchant_name}", k.quiet)
-            }
-            draw_actions(s, k, mut v, it)
-            if !s.variants.is_empty() {
-                v.col("options", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-                    v.text("t", "Options", k.heading)
-                    for i in 0..s.variants.len() {
-                        let vc = s.variants[i]
-                        let label = "${vc.title}, ${omashop.model.format_money(vc.price_cents, vc.currency)}"
-                        if !vc.available { label.push(", out of stock") }
-                        press(mut v, "option-${i}", label, if i == s.selected_variant_idx { k.soft_on } else { k.soft }, .SelectVariant { index: i })
+        v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 20.0, pad: ui.Insets { left: k.gutter, right: k.gutter, bottom: k.gutter } }) { mut v =>
+            photo(s, k, mut v, mut nav, "hero", off.image_url, inner, omashop.photo.HERO_WIDTH)
+            draw_facts(s, k, mut v, it, inner)
+        }
+        return
+    }
+    let gap = if narrow(k) { 24.0 } else { 40.0 * k.scale }
+    let side = std.num.min(k.vh - (if narrow(k) { 130.0 } else { 92.0 }) - k.gutter, inner * 0.54)
+    v.row("product", ui.Box { w: .Fill, h: .Fill, gap, pad: ui.Insets { left: k.gutter } }) { mut v =>
+        photo(s, k, mut v, mut nav, "hero", off.image_url, side, omashop.photo.HERO_WIDTH)
+        nav.scroll = v.scope_id().child(key)
+        v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 20.0 * k.scale, max_w: 640.0 * k.scale + k.gutter, pad: ui.Insets { right: k.gutter, bottom: k.gutter } }) { mut v =>
+            draw_facts(s, k, mut v, it, std.num.min(640.0 * k.scale, inner - side - gap))
+        }
+    }
+}
+
+priv fn draw_facts(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, it: omashop.state.Item, width: f32) {
+    let off = it.offer
+    let pick: Option<u64> = s.selected_pick_index()
+    v.col("head", ui.Box { w: .Fill, gap: 10.0 * k.scale }) { mut v =>
+        v.text("name", off.title, k.title)
+        if pick is .Some(i) { v.text("verdict", s.picks[i].verdict, k.lead) }
+    }
+    v.col("cost", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, align: .Baseline, gap: 12.0 }) { mut v =>
+            v.text("price", omashop.model.display_money(off.price_cents, off.currency), k.price)
+            if off.list_price_cents > off.price_cents { v.text("was", "was ${omashop.model.display_money(off.list_price_cents, off.currency)}", k.quiet) }
+            if !off.available { v.text("stock", "Out of stock", k.warn) }
+        }
+        // The cost per use belongs to the price it was worked out from.
+        let cost = if pick is .Some(i) && s.picks[i].price_cents == off.price_cents { s.picks[i].unit_cost_label.clone() } else { "" }
+        let rating = if off.rating_count > 0u64 { "Rated ${off.rating_value} by ${off.rating_count}" } else { "" }
+        v.text("terms", joined([omashop.model.with_option("", off.variant_title), cost, off.shipping_summary.clone(), rating], "  ·  "), k.quiet)
+    }
+    draw_actions(s, k, mut v, it, width)
+    if !s.variants.is_empty() {
+        let sellers = s.variants.any { x => x.merchant_name != off.merchant_name }
+        v.col("options", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.text("t", "Options", k.heading)
+            for i in 0..s.variants.len() {
+                let vc = s.variants[i]
+                v.row_ix(i, ui.Box { w: .Fill, gap: 12.0, style: if vc.id == off.shopify_variant_id { k.option_on } else { k.option } }) { mut v =>
+                    v.on_click(.SelectVariant { index: i })
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SelectVariant { index: i })
+                    v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        v.text("title", vc.title, k.body)
+                        if sellers { v.text("shop", vc.merchant_name, k.quiet) }
                     }
+                    if !vc.available { v.text("stock", "Out of stock", k.warn) }
+                    v.text("price", omashop.model.display_money(vc.price_cents, vc.currency), k.name)
                 }
             }
-            if pick is .Some(i) {
-                let p = s.picks[i]
-                section(k, mut v, "Evidence", p.evidence)
-                section(k, mut v, if p.overpriced_trap.is_empty() { "Why not others" } else { "Instead of ${p.overpriced_trap}" }, p.why_not_others)
-                v.col("specs", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
-                    for j in 0..p.specs_keys.len() { spec_row(k, mut v, p.specs_keys[j], p.specs_vals[j]) }
-                    if !p.certifications.is_empty() { spec_row(k, mut v, "Verified", std.text.join(p.certifications, ", ")) }
-                }
-            } else if !off.variant_title.is_empty() && off.variant_title != off.title {
-                section(k, mut v, "Selected option", off.variant_title)
-            }
+        }
+    }
+    if pick is .Some(i) {
+        let p = s.picks[i]
+        section(k, mut v, "Evidence", p.evidence)
+        section(k, mut v, if p.overpriced_trap.is_empty() { "Why not others" } else { "Instead of ${p.overpriced_trap}" }, p.why_not_others)
+        v.col("specs", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+            for j in 0..p.specs_keys.len() { spec_row(k, mut v, p.specs_keys[j], p.specs_vals[j]) }
+            if !p.certifications.is_empty() { spec_row(k, mut v, "Verified", std.text.join(p.certifications, ", ")) }
         }
     }
 }
 
 priv fn spec_row(k: Kit, mut v: ui.View<omashop.state.Msg>, name: str, value: str) {
     v.row(name, ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
-        v.text_box("k", name, .Fixed { pt: 116.0 }, .Hug, k.quiet)
+        v.text_box("k", name, .Fixed { pt: 116.0 * k.scale }, .Hug, k.quiet)
         v.text_box("v", value, .Fill, .Hug, k.body)
     }
 }
 
-priv fn draw_actions(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, it: omashop.state.Item) {
+priv fn draw_actions(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, it: omashop.state.Item, width: f32) {
     let native = it.native_checkout()
-    let watch = if s.is_watching_key(it.watch_key()) { "Stop watching" } else { "Watch" }
-    v.col("actions", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-        v.row("buy", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
-            if it.offer.available {
-                press(mut v, "native", if native { "Check out" } else { "Buy in browser" }, k.primary, .StartSelectedNativeCheckout)
-            } else {
-                press(mut v, "watch", watch, k.primary, .ToggleWatchSelected)
-            }
-            if native || !it.offer.available { press(mut v, "browser", "Buy in browser", k.soft, .OpenSelectedBuy) }
-            if !it.offer.shopify_variant_id.is_empty() { press(mut v, "bag", "Add to bag", k.soft, .AddSelectedToBag) }
-        }
-        v.row("more", ui.Box { w: .Fill, align: .Center, gap: 18.0 }) { mut v =>
-            if it.offer.available { press(mut v, "watch", watch, k.text_link, .ToggleWatchSelected) }
-            press(mut v, "compare", "Compare sellers", k.text_link, .CompareSelected)
-            press(mut v, "similar", "Find similar", k.text_link, .FindSimilarSelected)
-            if !it.offer.shopify_product_id.is_empty() { press(mut v, "options", if s.loading_variants { "Loading" } else { "Options" }, k.text_link, .LoadSelectedVariants) }
-        }
+    let ready = it.offer.available
+    let watch = Act { key: "watch", label: if s.is_watching_key(it.watch_key()) { "Stop watching" } else { "Watch" }, msg: .ToggleWatchSelected }
+    let compare = Act { key: "compare", label: "Compare sellers", msg: .CompareSelected }
+    // The one solid button: buy it, or when it cannot be bought, wait for it. A watch follows the
+    // listed option, so for another one the way on is another seller.
+    let main = if ready { Act { key: "buy", label: "Buy at ${it.shop()}", msg: .StartSelectedNativeCheckout } }
+        else if s.chosen is .None && !s.is_watching_key(it.watch_key()) { watch.clone() }
+        else { compare.clone() }
+    let rest: Vec<Act> = []
+    if ready && native { rest.push(Act { key: "bag", label: "Add to bag", msg: .AddSelectedToBag }) }
+    if (native || !ready) && !it.buy_target().is_empty() { rest.push(Act { key: "browser", label: if ready { "Open in browser" } else { "Open at ${it.shop()}" }, msg: .OpenSelectedBuy }) }
+    if main.key != "watch" { rest.push(move watch) }
+    if main.key != "compare" { rest.push(move compare) }
+    rest.push(Act { key: "similar", label: "Find similar", msg: .FindSimilarSelected })
+    // Partner links sell the listed option only.
+    if s.variants.is_empty() && !it.partner() && !it.offer.shopify_product_id.is_empty() {
+        rest.push(Act { key: "options", label: if s.loading_variants { "Loading options" } else { "Options" }, msg: .LoadSelectedVariants })
+    }
+    // On hold the controls look the same and do nothing. They are other controls to the toolkit, so
+    // a press that began on one does not count when the hold ends before its release.
+    if s.holding {
+        main.msg = .Noop
+        for i in 0..rest.len() { rest[i].msg = .Noop }
+    }
+    v.col(if s.holding { "held" } else { "actions" }, ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        press(mut v, "main", main.label, k.primary, main.msg.clone())
+        wrapped(k, mut v, "more", width, false, rest)
     }
 }
 
@@ -580,25 +744,28 @@ priv fn draw_login(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.sta
     let url = if s.login_pending is .Some(lp) { lp.verification_url.clone() } else { "" }
     if s.login_pending is .Some(lp) { v.text("code", lp.message, k.name) }
     if !url.is_empty() { v.text("url", url, k.quiet) }
-    v.row("login", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+    v.row("login", ui.Box { w: .Fill, align: .Center, gap: 18.0 }) { mut v =>
         if url.is_empty() {
             press(mut v, "connect", if s.loading_account { "Connecting" } else { "Connect Shop" }, k.primary, .StartShopLogin)
         } else {
             press(mut v, "approve", "Open approval page", k.primary, .OpenLoginUrl)
         }
-        press(mut v, "check", "Check again", k.soft, .RefreshAccount)
+        if s.login_pending.is_some() { press(mut v, "check", "Check again", k.text_link, .RefreshAccount) }
     }
 }
 
-priv fn draw_orders(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>) {
-    toolbar(s, k, mut v) { mut v =>
-        if s.account.signed_in {
-            for a in [("all", "All"), ("active", "On the way"), ("past", "Past")] {
-                press(mut v, a.0, a.1, if s.orders_activity == a.0 { k.link_on } else { k.link }, .SetOrdersActivity { activity: a.0.clone() })
-            }
-            press(mut v, "refresh", if s.loading_orders { "Refreshing" } else { "Refresh" }, k.link, .RefreshOrders)
+priv fn draw_orders(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav) {
+    let acts: Vec<Act> = []
+    if s.account.signed_in {
+        for a in [("all", "All"), ("active", "On the way"), ("past", "Past")] {
+            acts.push(Act { key: a.0.clone(), label: a.1.clone(), msg: .SetOrdersActivity { activity: a.0.clone() }, on: s.orders_activity == a.0 })
         }
+        acts.push(Act { key: "refresh", label: if s.loading_orders { "Refreshing" } else { "Refresh" }, msg: .RefreshOrders })
+        nav.selected = nav.field
+    } else {
+        nav.selected = v.scope_id().child("orders").child("login").child(if s.login_pending is .Some(lp) && !lp.verification_url.is_empty() { "approve" } else { "connect" })
     }
+    toolbar(s, k, mut v, acts, [])
     v.scroll("orders", ui.Box { w: .Fill, h: .Fill, gap: 18.0, max_w: 760.0, pad: ui.Insets { left: k.gutter, right: k.gutter, bottom: k.gutter } }) { mut v =>
         if !s.account.signed_in {
             v.text("title", "Your Shop orders", k.title)
@@ -642,9 +809,9 @@ priv fn draw_overlay(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.s
     }
     v.col("shade", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
         dialog_keys(mut v)
-        v.col("sheet", ui.Box { w: .Fixed { pt: 600.0 }, max_h: k.vh - 80.0, gap: 16.0, style: sheet }) { mut v =>
+        v.col("sheet", ui.Box { w: .Fixed { pt: std.num.min(600.0, k.vw - 32.0) }, max_h: k.vh - 80.0, gap: 16.0, style: sheet }) { mut v =>
             v.row("head", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
-                v.text_box("title", title, .Fill, .Hug, k.heading)
+                v.text_box("title", title, .Fill, .Hug, k.sheet)
                 press(mut v, "close", "Close", k.link, .Back)
             }
             match s.overlay {
@@ -690,9 +857,9 @@ priv fn draw_bag(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state
             v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
                 v.col("what", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                     v.text("name", it.title, k.name)
-                    v.text("shop", it.merchant_name, k.quiet)
+                    v.text("shop", joined([omashop.model.with_option("", it.variant_title), it.merchant_name.clone()], "  ·  "), k.quiet)
                 }
-                v.text("price", omashop.model.format_money(it.price_cents * it.quantity, it.currency), k.name)
+                v.text("price", omashop.model.display_money(it.price_cents * it.quantity, it.currency), k.name)
                 press(mut v, "less", "-", k.soft, .BagDec { index: i })
                 v.text("n", "${it.quantity}", k.name)
                 press(mut v, "more", "+", k.soft, .BagInc { index: i })
@@ -714,6 +881,7 @@ priv fn draw_checkout(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.
         v.text("error", co.error_message, k.warn)
         return
     }
+    for i in 0..s.checkout_items.len() { v.text("item-${i}", s.checkout_items[i], k.name) }
     v.text("shop", "${co.merchant_name} (${co.shop_domain})  ·  Status: ${co.status}", k.quiet)
     if !co.total_formatted.is_empty() { v.text("total", "Total: ${co.total_formatted}", k.price) }
     v.text("parts", joined([
@@ -732,10 +900,13 @@ priv fn draw_checkout(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.
             press(mut v, "card-${i}", co.instruments[i].label, if i == s.selected_instrument_idx { k.soft_on } else { k.soft }, .SelectPaymentInstrument { index: i })
         }
     }
-    v.row("actions", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-        let can_pay = co.status == "ready_for_complete" && !co.instruments.is_empty() && !s.checkout_submitting
-        if can_pay { press(mut v, "pay", "Confirm & Pay ${co.total_formatted}", k.primary, .ConfirmCompleteCheckout) }
-        if !co.continue_url.is_empty() { press(mut v, "web", "Review & Pay in Browser", if co.status == "ready_for_complete" { k.soft } else { k.primary }, .OpenCheckoutContinueUrl) }
+    // The same height with and without its buttons, so nothing slides under the pointer.
+    v.row(if s.holding { "held" } else { "actions" }, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        if s.checkout_submitting { v.text("paying", "Paying ${co.merchant_name}", k.body) }
+        else {
+            if co.status == "ready_for_complete" && !co.instruments.is_empty() { press(mut v, "pay", "Confirm & Pay ${co.total_formatted}", k.primary, .ConfirmCompleteCheckout) }
+            if !co.continue_url.is_empty() { press(mut v, "web", "Review & Pay in Browser", if co.status == "ready_for_complete" { k.soft } else { k.primary }, .OpenCheckoutContinueUrl) }
+        }
     }
     v.text("safe", "Nothing is charged until you click Confirm & Pay or finish in your browser.", k.body)
 }
@@ -753,7 +924,7 @@ priv fn draw_compare(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.s
                     v.text("name", off.title, k.name)
                     v.text("shop", joined([off.merchant_name.clone(), off.shipping_summary.clone(), if off.available { "" } else { "Out of stock" }], "  ·  "), k.quiet)
                 }
-                v.text("price", omashop.model.format_money(off.price_cents, off.currency), k.name)
+                v.text("price", omashop.model.display_money(off.price_cents, off.currency), k.name)
             }
         }
     }
@@ -771,11 +942,11 @@ priv fn draw_watchlist(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop
                     v.text("state", joined([
                         w.merchant_name.clone(),
                         if w.last_available { "" } else { "Out of stock" },
-                        if dropped { "Down ${(w.baseline_price_cents - w.last_price_cents) * 100u64 / w.baseline_price_cents}% from ${omashop.model.format_money(w.baseline_price_cents, w.currency)}" } else { "" },
-                        if w.target_price_cents > 0u64 { "Target ${omashop.model.format_money(w.target_price_cents, w.currency)}" } else { "" },
+                        if dropped { "Down ${(w.baseline_price_cents - w.last_price_cents) * 100u64 / w.baseline_price_cents}% from ${omashop.model.display_money(w.baseline_price_cents, w.currency)}" } else { "" },
+                        if w.target_price_cents > 0u64 { "Target ${omashop.model.display_money(w.target_price_cents, w.currency)}" } else { "" },
                     ], "  ·  "), if w.last_available { k.quiet } else { k.warn })
                 }
-                v.text("price", omashop.model.format_money(w.last_price_cents, w.currency), k.name)
+                v.text("price", omashop.model.display_money(w.last_price_cents, w.currency), k.name)
                 press(mut v, "open", "Open", k.soft, .OpenWatchItem { index: i })
                 press(mut v, "remove", "Remove", k.link, .RemoveWatchItem { index: i })
             }

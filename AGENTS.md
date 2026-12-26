@@ -21,7 +21,9 @@ Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulk
 2. **Audited TLS Only (Never `pkg/tls`)**:
    - Blood's `pkg/tls` / `pkg/http/tls` are unaudited pre-alpha. All HTTPS traffic (`upgraded.living` API and `cdn.shopify.com` thumbnails) runs through `csrc/omashop_ffi.c` linking Arch's audited system `libcurl.so.4`.
    - Background HTTP, image downloads, and `shop` CLI subprocesses run on a 6-thread pthread pool waking `ui.app.Runner` via `eventfd` (`r.sh.fd`) so the Vulkan GUI thread never blocks.
-   - Photos are decoded, resized and tinted by three `src/photo.blood` tasks. The runner requests only those on or near the screen (`settle` in `src/app_runner.blood`) and polls for finished ones only while some are being rendered.
+   - Buying: `AppState.selected_item()` is the one description of what the open view shows and buys. A chosen option replaces seller, price, stock, variant and links in it together; partner (`/go/`) picks never take one. Answers from background jobs apply only to the product, search or checkout that asked for them (`src/safety_tests.blood`, `src/runner_tests.blood`).
+   - The theme follows Omarchy while the app runs through an inotify watch, not a timer. Titles and large prices use Instrument Serif, embedded in the Linux binary (`share/fonts`, OFL); elsewhere the interface font.
+   - Photos are decoded, trimmed to the product, resized and tinted by three `src/photo.blood` tasks. The runner requests only those on or near the screen (`settle` in `src/app_runner.blood`) and polls for finished ones only while some are being rendered.
 
 3. **Native Shop CLI Integration (`src/shop_cli.blood`)**:
    - Uses `@shopify/shop` (`shop`) for buyer-owned actions: `account` / `account login` / `account logout`, `order search`, `catalog get` (live variant/size/color options), per-merchant bags, and `checkout create` / `complete`.
@@ -36,7 +38,7 @@ Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulk
 ## Commands
 
 ```sh
-bin/test                                      # Blood unit tests, then headless input tests (Linux)
+bin/test                                      # Blood unit tests, then headless input and runner tests (Linux); takes `-k name`
 bin/build                                     # setup wgpu-native, blood check, build/omashop
 bin/run --headless-render out.png --frames 2  # offscreen Vulkan render check
 bin/run picks --json                          # headless CLI

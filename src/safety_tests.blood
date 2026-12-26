@@ -1,0 +1,136 @@
+namespace omashop.tests
+
+// Purchase safety in the state alone: what a refresh, a late answer or a second key press may change.
+// Those that need the runner are in runner_tests.blood, those that need a pointer in input_tests.blood.
+
+test "safety 2: an option brings its own seller, price and links to every way of buying" {
+    let s = omashop.fixtures.t_app()
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 0u64 })
+    let _ = omashop.fixtures.t_do(mut s, .LoadSelectedVariants)
+    s.apply_variants("product-a", omashop.model.parse_shop_product_variants_json(std.bytes.of_str(omashop.fixtures.OPTIONS)))
+    let _ = omashop.fixtures.t_do(mut s, .SelectVariant { index: 1u64 })
+    let .Some(it) = s.selected_item() else { assert false; return }
+    assert it.shop() == "Other" && it.offer.price_cents == 9900u64 && it.offer.variant_title == "Large"
+    let fx = omashop.fixtures.t_do(mut s, .StartSelectedNativeCheckout)
+    let hits: u64 = 0u64
+    for f in fx {
+        if f is .CreateShopCheckout { shop_domain, merchant_name, variant_id, .. } {
+            assert shop_domain == "other.com" && merchant_name == "Other" && variant_id == "variant-xl"
+            hits += 1u64
+        }
+    }
+    assert hits == 1u64 && s.checkout_items[0u64] == "1 × Pick a, Large"
+    let _ = omashop.fixtures.t_do(mut s, .Back)
+    let web = omashop.fixtures.t_do(mut s, .OpenSelectedBuy)
+    let opened = ""
+    for f in web { if f is .OpenBrowser { url } { opened = url.clone() } }
+    assert opened == "https://other.com/buy/9:1"
+    let _ = omashop.fixtures.t_do(mut s, .AddSelectedToBag)
+    assert s.bag[0u64].merchant_domain == "other.com" && s.bag[0u64].shopify_variant_id == "variant-xl" && s.bag[0u64].price_cents == 9900u64
+}
+
+test "safety 2: a partner pick keeps its partner link and offers no other sellers" {
+    let s = omashop.fixtures.t_app()
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 3u64 })
+    assert omashop.fixtures.t_do(mut s, .LoadSelectedVariants).is_empty()
+    // Even if options were there, the link stays.
+    s.variants = omashop.model.parse_shop_product_variants_json(std.bytes.of_str(omashop.fixtures.OPTIONS))
+    let _ = omashop.fixtures.t_do(mut s, .SelectVariant { index: 1u64 })
+    let .Some(it) = s.selected_item() else { assert false; return }
+    assert it.buy_target() == "https://upgraded.living/go/partner" && it.shop() == "Manta" && !it.native_checkout()
+    let _ = omashop.fixtures.t_do(mut s, .AddSelectedToBag)
+    assert s.bag.is_empty()
+}
+
+test "safety 3: a price refresh keeps the chosen option, which stays the one bought" {
+    let s = omashop.fixtures.t_app()
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 0u64 })
+    let _ = omashop.fixtures.t_do(mut s, .LoadSelectedVariants)
+    s.apply_variants("product-a", omashop.model.parse_shop_product_variants_json(std.bytes.of_str(omashop.fixtures.OPTIONS)))
+    // Nothing chosen: the listed variant is the one marked and bought.
+    let .Some(before) = s.selected_item() else { assert false; return }
+    assert before.offer.shopify_variant_id == "variant-a"
+    let _ = omashop.fixtures.t_do(mut s, .SelectVariant { index: 1u64 })
+    s.apply_picks(omashop.fixtures.t_picks(["c", "a"], 4000u64))
+    let .Some(after) = s.selected_item() else { assert false; return }
+    assert after.offer.title == "Pick a" && after.offer.shopify_variant_id == "variant-xl" && after.offer.price_cents == 9900u64
+    let _ = omashop.fixtures.t_do(mut s, .Move { by: -1i64 })
+    let .Some(next) = s.selected_item() else { assert false; return }
+    assert next.offer.shopify_variant_id == "variant-c" && next.offer.price_cents == 4000u64
+}
+
+test "safety 7: a refresh keeps the open product, or closes its view when it is gone" {
+    let s = omashop.fixtures.t_app()
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 1u64 })
+    s.apply_picks(omashop.fixtures.t_picks(["x", "y", "b", "a"], 3500u64))
+    let .Some(it) = s.selected_item() else { assert false; return }
+    assert it.slug == "b" && s.viewing
+    s.apply_picks(omashop.fixtures.t_picks(["x", "y", "a"], 3500u64))
+    assert !s.viewing
+}
+
+test "safety 8: Enter opens a result only when the results match what is asked" {
+    let s = omashop.fixtures.t_app()
+    s.tab = .Search
+    s.search_query = "kettle"
+    let body = r#"{"offers":[{"title":"Kettle","priceCents":100,"currency":"USD","available":true,"merchantName":"F","productUrl":"https://f.example.com/a"}]}"#
+    let _ = omashop.fixtures.t_do(mut s, .SubmitSearch)
+    let _ = omashop.fixtures.t_do(mut s, .SubmitSearch)
+    assert s.loading_search && !s.viewing
+    s.apply_search(omashop.model.parse_search_json(std.bytes.of_str(body)), false)
+    // A search that failed leaves the old results, which are not for this query.
+    s.search_query = "lamp"
+    let _ = omashop.fixtures.t_do(mut s, .SubmitSearch)
+    s.loading_search = false
+    assert omashop.fixtures.t_do(mut s, .SubmitSearch).len() == 1u64 && !s.viewing
+    for change in [omashop.state.Msg.CycleCountry, omashop.state.Msg.SetSearchMaxPrice { cents: 5000u64 }, omashop.state.Msg.CycleSearchSort, omashop.state.Msg.ToggleAnimalFree] {
+        s.apply_search(omashop.model.parse_search_json(std.bytes.of_str(body)), false)
+        let _ = omashop.fixtures.t_do(mut s, change.clone())
+        assert omashop.fixtures.t_do(mut s, .SubmitSearch).len() == 1u64 && !s.viewing
+    }
+    s.apply_search(omashop.model.parse_search_json(std.bytes.of_str(body)), false)
+    // While more results load, Enter does not open one either.
+    s.search_next_cursor = "more"
+    let _ = omashop.fixtures.t_do(mut s, .LoadMoreSearch)
+    let _ = omashop.fixtures.t_do(mut s, .SubmitSearch)
+    assert !s.viewing
+    s.apply_search(omashop.model.parse_search_json(std.bytes.of_str(body)), false)
+    let _ = omashop.fixtures.t_do(mut s, .SubmitSearch)
+    assert s.viewing
+}
+
+test "safety 10: prices and stacks older than the limit are asked for again when the user acts" {
+    let s = omashop.fixtures.t_app()
+    s.apply_stacks(omashop.model.parse_stacks_json(std.bytes.of_str(r#"{"stacks":[{"slug":"rest","name":"Rest","itemCount":1,"previewPicks":[{"slug":"a","name":"a"}]}]}"#)))
+    let fx: Vec<omashop.state.AppEffect> = []
+    s.now_s += omashop.cache.OFFER_TTL_SECS - 1u64
+    s.refresh_stale(mut fx)
+    assert fx.is_empty()
+    s.now_s += 1u64
+    s.refresh_stale(mut fx)
+    assert fx.len() == 2u64 && fx[0u64] is .FetchPicks { .. } && fx[1u64] is .FetchStacks { .. }
+    s.refresh_stale(mut fx)
+    assert fx.len() == 2u64
+}
+
+test "safety 11: a stack skips picks the catalog lacks" {
+    let s = omashop.fixtures.t_app()
+    s.apply_stacks(omashop.model.parse_stacks_json(std.bytes.of_str(r#"{"stacks":[{"slug":"rest","name":"Rest","itemCount":3,"previewPicks":[{"slug":"a","name":"a"},{"slug":"gone","name":"g"},{"slug":"b","name":"b"}]}]}"#)))
+    let _ = omashop.fixtures.t_do(mut s, .OpenSlug { slug: "rest" })
+    assert s.cursor().1 == 2u64
+    let _ = omashop.fixtures.t_do(mut s, .Move { by: 1i64 })
+    let .Some(it) = s.selected_item() else { assert false; return }
+    assert it.slug == "b"
+}
+
+
+test "a product out of stock can be watched, not bagged or checked out" {
+    let s = omashop.fixtures.t_app()
+    s.picks[0u64].available = false
+    let _ = omashop.fixtures.t_do(mut s, .OpenItem { index: 0u64 })
+    let _ = omashop.fixtures.t_do(mut s, .AddSelectedToBag)
+    let _ = omashop.fixtures.t_do(mut s, .StartSelectedNativeCheckout)
+    assert s.bag.is_empty() && s.overlay == .None
+    let _ = omashop.fixtures.t_do(mut s, .ToggleWatchSelected)
+    assert s.watchlist.len() == 1u64
+}

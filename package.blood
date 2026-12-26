@@ -12,7 +12,7 @@ Package {
         linux: Link {
             c_sources: ["csrc/omashop_ffi.c"]
             c_flags: ["-std=c23", "-Wall", "-Wextra"]
-            libs: ["curl"]
+            libs: ["curl", "fontconfig"]
             ld_flags: ["-pthread"]
         }
         macos: Link {

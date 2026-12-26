@@ -1,0 +1,33 @@
+namespace omashop.fixtures
+
+// Sample catalog for the tests. In its own namespace, since `blood test omashop.tests` also takes every
+// test that uses something of that namespace.
+
+pub fn t_pick(slug: str, price: u64, channel: str) -> str {
+    let checkout = if channel == "affiliate" { "" } else { "https://manta.com/cart/${slug}:1" }
+    "{\"slug\":\"${slug}\",\"category\":\"sleep\",\"name\":\"Pick ${slug}\",\"brand\":\"Manta\",\"priceCents\":${price},\"currency\":\"USD\",\"available\":true,\"merchantName\":\"Manta\",\"buyChannel\":\"${channel}\",\"buyUrl\":\"https://upgraded.living/go/${slug}\",\"checkoutUrl\":\"${checkout}\",\"shopifyProductId\":\"product-${slug}\",\"shopifyVariantId\":\"variant-${slug}\"}"
+}
+
+/// Picks named by `slugs`; one starting with "partner" is bought through its partner link.
+pub fn t_picks(slugs: Vec<str>, price: u64) -> Vec<omashop.model.Pick> {
+    let a: Vec<str> = []
+    for slug in slugs { a.push(t_pick(slug, price, if slug.starts_with("partner") { "affiliate" } else { "shopify-ucp" })) }
+    omashop.model.parse_picks_json(std.bytes.of_str("{\"picks\":[${std.text.join(a, ",")}]}"))
+}
+
+/// Two sellers of one product: the listed variant at Manta, and another at Other.
+pub const OPTIONS: str = r#"{"ok":true,"data":{"product":{"variants":[{"id":"variant-a","title":"T","options":[{"label":"Small"}],"price":{"amount":3500,"currency":"USD"},"url":"https://manta.com/p","checkout_url":"https://manta.com/buy/1:1","seller":{"name":"Manta","domain":"m.myshopify.com"}},{"id":"variant-xl","title":"T","options":[{"label":"Large"}],"price":{"amount":9900,"currency":"USD"},"availability":{"available":true},"url":"https://other.com/p","checkout_url":"https://other.com/buy/9:1","seller":{"name":"Other","domain":"o.myshopify.com"}}]}}}"#
+
+pub fn t_app() -> omashop.state.AppState {
+    let s = omashop.state.AppState.new("", omashop.theme.Palette.default_dark())
+    s.now_s = 1000u64
+    s.apply_picks(t_picks(["a", "b", "c", "partner"], 3500u64))
+    s
+}
+
+/// Handles `msg` as the window does, including the end of the hold after a view opens.
+pub fn t_do(mut s: omashop.state.AppState, move msg: omashop.state.Msg) -> Vec<omashop.state.AppEffect> {
+    let fx = omashop.state.reduce(mut s, move msg)
+    let _ = omashop.state.reduce(mut s, .EndHold { hold: s.hold })
+    fx
+}

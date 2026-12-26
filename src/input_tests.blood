@@ -57,7 +57,7 @@ test "keyboard: Enter in the search field runs the query, then opens the selecte
     let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
-    let field = ui.key("root").child("shell").child("header").child("find").child("query")
+    let field = ui.key("root").child("shell").child("header").child("tabs").child("find").child("query")
     assert w.slab.shown.find(field).is_some()
     w.input_with(mut s, ui.Input.Focus { id: field }, draw_app, on_app)
     w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw_app, on_app)
@@ -73,7 +73,7 @@ test "mouse: clicking a card opens it, and a focused button keeps its own Enter"
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
     let header = ui.key("root").child("shell").child("header")
-    w.input_with(mut s, ui.Input.Focus { id: header.child("bag") }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Focus { id: header.child("tabs").child("bag") }, draw_app, on_app)
     w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw_app, on_app)
     assert s.overlay == .Bag && !s.viewing
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
@@ -105,4 +105,83 @@ test "stacks report their full count, fetch the full list, and step back one lev
     assert !s.viewing && s.stack_open
     w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw_app, on_app)
     assert !s.stack_open && s.tab == .Stacks
+}
+
+priv fn click(mut w: ui.Scene<omashop.state.Msg>, mut s: omashop.state.AppState, x: f32, y: f32) {
+    w.input_with(mut s, ui.Input.Down { x, y }, draw_app, on_app)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw_app, on_app)
+}
+
+test "safety 4: the second half of a double click on a card buys nothing" {
+    let sizes: Vec<(f32, f32)> = [(1280.0, 800.0), (900.0, 700.0), (1920.0, 1080.0), (640.0, 900.0)]
+    for size in sizes {
+        let opened: u64 = 0u64
+        let x: f32 = 30.0
+        while x < size.0 {
+            let y: f32 = 110.0
+            while y < size.1 {
+                let s = sample_app()
+                let w = ui.Scene.open<omashop.state.Msg>(512, size.0, size.1)
+                let sh = ui.Window.headless(.Dark)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+                click(mut w, mut s, x, y)
+                if s.viewing {
+                    opened += 1u64
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+                    click(mut w, mut s, x, y)
+                    assert s.overlay == .None && s.bag.is_empty() && !s.status_line.contains("browser")
+                }
+                y += 45.0
+            }
+            x += 60.0
+        }
+        assert opened > 5u64
+    }
+}
+
+test "safety 4: a press that began too early does nothing even when released later" {
+    let s = sample_app()
+    let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = omashop.state.reduce(mut s, .OpenItem { index: 0u64 })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    let text = ui.key("root").child("shell").child("product").child("text-p0")
+    let held = w.rect_of(text.child("held").child("main"))
+    let .Some(r) = (if held.is_some() { held } else { w.rect_of(text.child("actions").child("main")) }) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    w.input_with(mut s, ui.Input.Down { x, y }, draw_app, on_app)
+    let _ = omashop.state.reduce(mut s, .EndHold { hold: s.hold })
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw_app, on_app)
+    assert s.overlay == .None
+    // The control is where it was, and works from now on.
+    let .Some(now) = w.rect_of(text.child("actions").child("main")) else { assert false; return }
+    assert now.x == r.x && now.y == r.y && now.w == r.w
+    click(mut w, mut s, x, y)
+    assert s.overlay == .Checkout
+}
+
+test "safety 6: nothing moves under the pointer while paying, and a second click opens nothing" {
+    let s = sample_app()
+    s.overlay = .Checkout
+    s.checkout = .Some(omashop.model.parse_shop_checkout_json(std.bytes.of_str(r#"{"ok":true,"data":{"checkout":{"id":"co1","status":"ready_for_complete","currency":"USD","totals":[{"type":"total","amount":3500}],"continue_url":"https://shop.app/c","payment":{"instruments":[{"id":"i1","type":"card"}]}}}}"#), "manta.com", "Manta"))
+    let w = ui.Scene.open<omashop.state.Msg>(512, 1280.0, 800.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    let sheet = ui.key("root").child("shade").child("sheet")
+    let .Some(before) = w.rect_of(sheet) else { assert false; return }
+    let .Some(pay) = w.rect_of(sheet.child("actions").child("pay")) else { assert false; return }
+    let x = pay.x + pay.w / 2.0
+    let y = pay.y + pay.h / 2.0
+    click(mut w, mut s, x, y)
+    assert s.checkout_submitting
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    assert w.rect_of(sheet.child("actions").child("pay")) is .None && w.rect_of(sheet.child("actions").child("web")) is .None
+    let .Some(after) = w.rect_of(sheet) else { assert false; return }
+    assert after.h == before.h && after.y == before.y
+    let said = s.status_line.clone()
+    click(mut w, mut s, x, y)
+    assert s.status_line == said
 }

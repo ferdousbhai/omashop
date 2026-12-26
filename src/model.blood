@@ -14,7 +14,7 @@ pub struct Pick {
     pub value_note: str
     pub price_cents: u64
     pub price_formatted: str
-    pub list_price_formatted: str
+    pub list_price_cents: u64
     pub currency: str
     pub available: bool
     pub has_live_price: bool
@@ -168,12 +168,16 @@ pub struct CheckoutSession {
 }
 
 /// Formats minor currency units (cents) as a compact human price string.
-pub fn format_money(cents: u64, currency: str) -> str {
+/// As `format_money`, with a comma between thousands: for the window, not for output that scripts read.
+pub fn display_money(cents: u64, currency: str) -> str {
     let units = cents / 100u64
-    let whole = if units < 1000u64 { "${units}" } else {
-        let rest = "${units % 1000u64}"
-        "${units / 1000u64},${std.text.repeat("0", 3u64 - rest.len())}${rest}"
-    }
+    if units < 1000u64 { return format_money(cents, currency) }
+    let plain = "${units}"
+    format_money(cents, currency).replace(plain, "${plain[0u64..plain.len() - 3u64]},${plain[plain.len() - 3u64..]}")
+}
+
+pub fn format_money(cents: u64, currency: str) -> str {
+    let whole = cents / 100u64
     let frac = cents % 100u64
     let sym = if currency == "USD" || currency.is_empty() {
         "$"
@@ -193,6 +197,13 @@ pub fn format_money(cents: u64, currency: str) -> str {
     } else {
         "${sym}${whole}.${frac}"
     }
+}
+
+/// `title` with the option bought, unless the option says nothing more.
+pub fn with_option(title: str, option: str) -> str {
+    if option.is_empty() || option == title || option == "Default Title" || option == "Default" { title.clone() }
+    else if title.is_empty() { option.clone() }
+    else { "${title}, ${option}" }
 }
 
 /// Extracts hostname from an https/http URL (e.g. `https://store.example.com/p/1` -> `store.example.com`).
@@ -343,7 +354,7 @@ pub fn parse_picks_json(bytes: [u8]) -> Vec<Pick> {
         let price_cents = item.u64_or("priceCents", 0u64) catch { _ => 0u64 }
         let currency = item.str_or("currency", "USD") catch { _ => "USD" }
         let price_formatted = item.str_or("priceFormatted", format_money(price_cents, currency)) catch { _ => format_money(price_cents, currency) }
-        let list_price_formatted = item.str_or("listPriceFormatted", "") catch { _ => "" }
+        let list_price_cents = item.u64_or("listPriceCents", 0u64) catch { _ => 0u64 }
         let price_src = item.str_or("priceSource", "reference") catch { _ => "reference" }
         let avail_opt = item.opt_bool("available") catch { _ => .None }
         let available = avail_opt ?? true
@@ -387,7 +398,7 @@ pub fn parse_picks_json(bytes: [u8]) -> Vec<Pick> {
             value_note: item.str_or("valueNote", "") catch { _ => "" }
             price_cents
             price_formatted
-            list_price_formatted
+            list_price_cents
             currency
             available
             has_live_price: price_src == "shopify-live"
@@ -704,7 +715,16 @@ pub fn parse_shop_product_variants_json(bytes: [u8]) -> Vec<VariantChoice> {
     while (mut_vars.next_elem() catch { _ => .None }) is .Some(v) {
         let id = v.str_or("id", "") catch { _ => "" }
         if id.is_empty() { continue }
-        let title = v.str_or("title", "Default") catch { _ => "Default" }
+        // Every variant has the product's title; its option labels tell it from the others.
+        let labels: Vec<str> = []
+        if (v.opt_field("options") catch { _ => .None }) is .Some(oc) {
+            let mut_oc = oc
+            while (mut_oc.next_elem() catch { _ => .None }) is .Some(o) {
+                let label = o.str_or("label", "") catch { _ => "" }
+                if !label.is_empty() { labels.push(label) }
+            }
+        }
+        let title = if labels.is_empty() { v.str_or("title", "Default") catch { _ => "Default" } } else { std.text.join(labels, ", ") }
         let price_cents: u64 = 0u64
         let currency = "USD"
         if (v.opt_field("price") catch { _ => .None }) is .Some(pc) {
@@ -724,9 +744,9 @@ pub fn parse_shop_product_variants_json(bytes: [u8]) -> Vec<VariantChoice> {
             merchant_name = sc.str_or("name", "") catch { _ => "" }
             merchant_domain = sc.str_or("domain", "") catch { _ => "" }
         }
-        if merchant_domain.is_empty() && !url.is_empty() {
-            merchant_domain = extract_host(url)
-        }
+        // The host its own link sells from, which is how picks name their shop.
+        let host = extract_host(if checkout_url.is_empty() { url } else { checkout_url })
+        if !host.is_empty() { merchant_domain = host }
         out.push(VariantChoice {
             id
             title

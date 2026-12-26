@@ -164,7 +164,6 @@ pub fn parse_colors_toml(text: str, radius: f32) -> Palette {
     let p = Palette.default_dark()
     p.radius = if radius >= 0.0 { radius } else { 0.0 }
     let bg_rgb: u32 = 0x1a1b26u32
-    let accent_rgb: u32 = 0x7aa2f7u32
     let has_mode = false
     let has_surface = false
     let has_surface_alt = false
@@ -215,7 +214,6 @@ pub fn parse_colors_toml(text: str, radius: f32) -> Palette {
             }
         } else if key == "accent" {
             p.accent = c
-            accent_rgb = rgb
         } else if key == "selection" {
             p.selection = c
         } else if key == "green" {
@@ -252,29 +250,29 @@ pub fn parse_colors_toml(text: str, radius: f32) -> Palette {
     p.muted = p.readable(p.muted)
     p.yellow_text = p.readable(p.yellow)
     p.border = ui.Color.mix_srgb(p.bg, p.fg, if p.light { 0.16 } else { 0.18 })
-    p.accent_fg = if is_light_rgb(accent_rgb) {
-        ui.Color.from_rgb(0x111218u32, 1.0)
-    } else {
-        ui.Color.from_rgb(0xf8f9fcu32, 1.0)
-    }
+    let dark = ui.Color.from_rgb(0x111218u32, 1.0)
+    let light = ui.Color.from_rgb(0xf8f9fcu32, 1.0)
+    p.accent_fg = if contrast(dark, p.accent) >= contrast(light, p.accent) { dark } else { light }
     p
+}
+
+/// Where the current theme's colours are.
+priv fn colors_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("OMASHOP_COLORS_TOML") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/state/omarchy/current/theme/colors.toml"
+}
+
+/// The folder that changes with the theme. Omarchy replaces the whole `theme` folder inside it.
+pub fn watch_path() -> str needs { std.sys.Env } {
+    let path = colors_path()
+    let folder = path[0u64..(path.rfind("/") catch { _ => 0u64 })].clone()
+    if folder.ends_with("/current/theme") { folder[0u64..folder.len() - 6u64].clone() } else { folder }
 }
 
 /// Reads the live Omarchy palette and Hyprland corner rounding (or native macOS Light/Dark appearance).
 pub fn load_live() -> Palette needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let radius = read_hyprland_rounding()
-    let home = std.sys.Env.var("HOME") ?? ""
-    let override_path = std.sys.Env.var("OMASHOP_COLORS_TOML") ?? ""
-    let path = if !override_path.is_empty() {
-        override_path
-    } else if !home.is_empty() {
-        "${home}/.local/state/omarchy/current/theme/colors.toml"
-    } else {
-        ""
-    }
-    let text = if !path.is_empty() { std.sys.Fs.read_text(path) catch { _ => "" } } else { "" }
+    let text = std.sys.Fs.read_text(colors_path()) catch { _ => "" }
     if !text.is_empty() {
-        return parse_colors_toml(text, radius)
+        return parse_colors_toml(text, read_hyprland_rounding())
     }
     // macOS fallback: match native macOS Dark/Light appearance with smooth squircle radius
     if std.sys.Fs.exists("/System/Library/CoreServices") catch { _ => false } {
@@ -283,7 +281,7 @@ pub fn load_live() -> Palette needs { std.sys.Env, std.sys.Fs, std.sys.Process }
         return p
     }
     let p = Palette.default_dark()
-    p.radius = radius
+    p.radius = read_hyprland_rounding()
     p
 }
 

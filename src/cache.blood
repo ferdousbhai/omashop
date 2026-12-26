@@ -60,6 +60,10 @@ pub fn load_image_bytes(url: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sy
     if bytes.is_empty() { .None } else { .Some(bytes) }
 }
 
+pub fn forget_image(url: str) needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Fs.remove(image_cache_path(url)) catch { _ => {} }
+}
+
 pub fn save_image_bytes(url: str, body: [u8]) needs { std.sys.Env, std.sys.Fs } {
     ensure_dirs()
     let path = image_cache_path(url)

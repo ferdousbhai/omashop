@@ -89,6 +89,7 @@ pub enum AppEffect {
 pub enum Msg {
     Noop
     WorkerReady
+    ThemeChanged
     SelectTab { tab: Tab }
     SelectCategory { index: u64 }
     SetCuratedFilter { text: str }
@@ -145,8 +146,16 @@ pub enum Msg {
     RefreshOrders
     OpenOrderTracking { index: u64 }
     RefreshCurated
+    /// The guard started when a view opened has run its time.
+    EndHold { hold: u64 }
     Quit
 }
+
+/// How long after a view opens its buying controls ignore input, so that the second half of a double
+/// click, or a repeating Enter, cannot buy.
+pub const HOLD_MS: i64 = 400i64
+/// How soon after a failed load the next action may try again.
+pub const RETRY_SECS: u64 = 30u64
 
 pub struct AppState {
     pub api_base: str
@@ -155,12 +164,26 @@ pub struct AppState {
     pub overlay: Overlay = .None
     /// First of three consecutive `ui.FACE_*` slots: regular, medium, semibold.
     pub face: u8 = ui.FACE_REGULAR
+    /// For titles and large prices.
+    pub display_face: u8 = ui.FACE_SEMIBOLD
     /// What the last action did, shown until the next move.
     pub status_line: str = ""
     pub error_banner: str = ""
 
     // Full product view over the gallery of the current tab
     pub viewing: bool = false
+    /// The keyboard or a click has picked something, so the gallery marks it.
+    pub marked: bool = false
+    /// Buying is on hold until `EndHold` answers this count (see `HOLD_MS`).
+    pub holding: bool = false
+    pub hold: u64 = 0u64
+    /// Unix time of the event being handled, set by the runner.
+    pub now_s: u64 = 0u64
+    /// When prices and stock are too old to act on without asking again.
+    pub picks_due: u64 = 0u64
+    pub stacks_due: u64 = 0u64
+    /// Photos that failed, and when to ask for them again.
+    pub photo_retry: Map<str, u64>
     /// Set when the selection moved, until the gallery has scrolled it into view.
     pub reveal: bool = true
     pub scroll_by: f32 = 0.0
@@ -187,7 +210,11 @@ pub struct AppState {
 
     // Global Shopify Catalog Search
     pub search_query: str = ""
-    pub searched_query: str = ""
+    /// The query whose results are shown, once they are all for the current country, price and sort.
+    pub searched: Option<str> = .None
+    /// The query being run and its job; answers to an earlier one are dropped.
+    pub searching: str = ""
+    pub search_job: u64 = 0u64
     pub search_like_id: str = ""
     pub search_like_label: str = ""
     pub search_image_mime: str = ""
@@ -208,13 +235,16 @@ pub struct AppState {
     // Live variant options (`shop catalog get`)
     pub variant_product_id: str = ""
     pub variants: Vec<omashop.model.VariantChoice> = []
-    pub selected_variant_idx: u64 = 0u64
+    /// The option chosen in the open view. It replaces the product's own variant everywhere at once:
+    /// what is shown, bagged, checked out and opened in the browser.
+    pub chosen: Option<omashop.model.VariantChoice> = .None
     pub loading_variants: bool = false
 
     // Live compare drawer
     pub compare_title: str = ""
     pub compare_offers: Vec<omashop.model.SearchOffer> = []
     pub loading_compare: bool = false
+    pub compare_job: u64 = 0u64
 
     // Native Shop CLI account, bag, orders, checkout
     pub account: omashop.model.ShopAccount
@@ -228,6 +258,10 @@ pub struct AppState {
     pub checkout: Option<omashop.model.CheckoutSession> = .None
     pub selected_instrument_idx: u64 = 0u64
     pub loading_checkout: bool = false
+    /// What the open checkout buys, a line for each, and the job preparing it; answers to an
+    /// earlier one are dropped.
+    pub checkout_items: Vec<str> = []
+    pub checkout_job: u64 = 0u64
     pub checkout_submitting: bool = false
 
     // Local watchlist & Shop delivery alerts
@@ -255,6 +289,7 @@ pub fn AppState.new(api_base: str, palette: omashop.theme.Palette) -> AppState {
             addresses: []
             error_message: ""
         }
+        photo_retry: Map.new()
         image_ids: Map.new()
         image_requested: Set.new()
     }
@@ -285,6 +320,15 @@ pub fn AppState.recompute_filtered(mut s: AppState) {
     }
 }
 
+/// The picks of stack `at` that the catalog has, as indices into `picks`.
+pub fn AppState.stack_picks(s: AppState, at: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for slug in s.stacks[at].pick_slugs {
+        if s.pick_by_slug(slug) is .Some(i) { out.push(i) }
+    }
+    out
+}
+
 /// The stack whose full view is open.
 pub fn AppState.open_stack_index(s: AppState) -> Option<u64> {
     if s.tab == .Stacks && s.stack_open && s.selected_stack_idx < s.stacks.len() { .Some(s.selected_stack_idx) } else { .None }
@@ -301,8 +345,9 @@ pub fn AppState.selected_pick_index(s: AppState) -> Option<u64> {
     if s.tab == .Curated && s.selected_pick_pos < s.filtered_indices.len() {
         return .Some(s.filtered_indices[s.selected_pick_pos])
     }
-    if s.open_stack_index() is .Some(st) && s.selected_stack_pick < s.stacks[st].pick_slugs.len() {
-        return s.pick_by_slug(s.stacks[st].pick_slugs[s.selected_stack_pick])
+    if s.open_stack_index() is .Some(st) {
+        let picks = s.stack_picks(st)
+        if s.selected_stack_pick < picks.len() { return .Some(picks[s.selected_stack_pick]) }
     }
     .None
 }
@@ -313,7 +358,7 @@ pub fn AppState.cursor(s: AppState) -> (u64, u64) {
         .Curated => (s.selected_pick_pos, s.filtered_indices.len())
         .Search => (s.selected_offer_idx, s.search_offers.len())
         .Stacks => if s.open_stack_index() is .Some(st) {
-            (s.selected_stack_pick, s.stacks[st].pick_slugs.len())
+            (s.selected_stack_pick, s.stack_picks(st).len())
         } else {
             (s.selected_stack_idx, s.stacks.len())
         }
@@ -336,10 +381,23 @@ priv fn set_cursor(mut s: AppState, at: u64) {
 priv fn AppState.clear_variants(mut s: AppState) {
     s.variants = []
     s.variant_product_id = ""
-    s.selected_variant_idx = 0u64
+    s.loading_variants = false
+    s.chosen = .None
 }
 
-/// The selected product, curated or from search, as every action needs it.
+/// Options for `product_id`; an answer for a product no longer open is dropped.
+pub fn AppState.apply_variants(mut s: AppState, product_id: str, move variants: Vec<omashop.model.VariantChoice>) {
+    if product_id.is_empty() || product_id != s.variant_product_id { return }
+    s.loading_variants = false
+    let current = if s.listed_item() is .Some(it) { it.offer.shopify_variant_id.clone() } else { "" }
+    if variants.is_empty() || (variants.len() == 1u64 && variants[0u64].id == current) {
+        s.status_line = "No other options found"
+        return
+    }
+    s.variants = move variants
+}
+
+/// A product, curated or from search.
 pub struct Item {
     /// Empty for search offers.
     pub slug: str
@@ -359,12 +417,43 @@ pub fn Item.watch_key(it: Item) -> str {
     else { it.offer.product_url.clone() }
 }
 
-/// Partner picks and offers without a Shopify variant are bought in the browser only.
-pub fn Item.native_checkout(it: Item) -> bool {
-    it.channel != "affiliate" && !it.offer.shopify_variant_id.is_empty() && !it.offer.merchant_domain.is_empty()
+/// Bought through the partner link `/go/<slug>`, which sells the listed variant only.
+pub fn Item.partner(it: Item) -> bool {
+    it.channel == "affiliate" || (it.offer.checkout_url.is_empty() && it.offer.product_url.contains("/go/"))
 }
 
+/// The shop that every way of buying this item uses.
+pub fn Item.shop(it: Item) -> str {
+    if it.offer.merchant_name.is_empty() { it.offer.merchant_domain.clone() } else { it.offer.merchant_name.clone() }
+}
+
+/// Partner picks and offers without a Shopify variant are bought in the browser only.
+pub fn Item.native_checkout(it: Item) -> bool {
+    !it.partner() && !it.offer.shopify_variant_id.is_empty() && !it.offer.merchant_domain.is_empty()
+}
+
+/// The selected product with the option chosen for it, as every way of buying needs it. The option's
+/// seller, price, stock and links replace the listed ones together.
 pub fn AppState.selected_item(s: AppState) -> Option<Item> {
+    let .Some(it) = s.listed_item() else { return .None }
+    if s.chosen is .Some(v) && !it.partner() {
+        if v.merchant_name != it.offer.merchant_name { it.offer.shipping_summary = "" }
+        it.offer.merchant_name = v.merchant_name.clone()
+        it.offer.merchant_domain = v.merchant_domain.clone()
+        it.offer.shopify_variant_id = v.id.clone()
+        it.offer.variant_title = v.title.clone()
+        it.offer.price_cents = v.price_cents
+        it.offer.list_price_cents = 0u64
+        it.offer.currency = v.currency.clone()
+        it.offer.available = v.available
+        it.offer.product_url = v.url.clone()
+        it.offer.checkout_url = v.checkout_url.clone()
+    }
+    .Some(it)
+}
+
+/// The selected product as the catalog lists it, which is what a watch follows.
+priv fn AppState.listed_item(s: AppState) -> Option<Item> {
     if s.selected_pick_index() is .Some(idx) {
         let p = s.picks[idx]
         let it = Item {
@@ -375,9 +464,9 @@ pub fn AppState.selected_item(s: AppState) -> Option<Item> {
                 shopify_product_id: p.shopify_product_id.clone()
                 shopify_variant_id: p.shopify_variant_id.clone()
                 title: p.name.clone()
-                variant_title: p.brand.clone()
+                variant_title: ""
                 price_cents: p.price_cents
-                list_price_cents: 0u64
+                list_price_cents: p.list_price_cents
                 currency: p.currency.clone()
                 available: p.available
                 merchant_name: p.merchant_name.clone()
@@ -427,10 +516,12 @@ pub fn search_sort_str(sort: SearchSort) -> str {
     }
 }
 
-priv fn dispatch_active_search(mut s: AppState, mut fx: Vec<AppEffect>, cursor: str, append: bool) {
+/// Runs the search on screen: its photo, "similar to" product or words, with the current filters.
+pub fn dispatch_active_search(mut s: AppState, mut fx: Vec<AppEffect>, cursor: str, append: bool) {
     if !append {
-        s.viewing = false
-        s.searched_query = s.search_query.trim()
+        if s.tab == .Search { close_view(mut s) }
+        s.searched = .None
+        s.searching = s.search_query.trim()
     }
     if !s.search_image_b64.is_empty() {
         s.loading_search = true
@@ -462,27 +553,95 @@ priv fn dispatch_active_search(mut s: AppState, mut fx: Vec<AppEffect>, cursor: 
     }
 }
 
+/// Back to the gallery, forgetting what belonged to the product that was open.
+priv fn close_view(mut s: AppState) {
+    s.viewing = false
+    s.marked = false
+    s.reveal = true
+    s.clear_variants()
+}
+
+/// New prices and stock. The selection stays on its product; if that is gone, its view closes.
 pub fn AppState.apply_picks(mut s: AppState, move picks: Vec<omashop.model.Pick>) {
+    let slug = if s.selected_pick_index() is .Some(i) { s.picks[i].slug.clone() } else { "" }
     s.picks = move picks
     s.loading_picks = false
+    s.picks_due = s.now_s + omashop.cache.OFFER_TTL_SECS
     s.recompute_filtered()
+    if slug.is_empty() { return }
+    let at: Option<u64> = .None
+    if s.open_stack_index() is .Some(st) {
+        let there = s.stack_picks(st)
+        for i in 0..there.len() { if s.picks[there[i]].slug == slug { at = .Some(i) } }
+        s.selected_stack_pick = at ?? 0u64
+    } else {
+        for i in 0..s.filtered_indices.len() { if s.picks[s.filtered_indices[i]].slug == slug { at = .Some(i) } }
+        s.selected_pick_pos = at ?? 0u64
+    }
+    if at is .None {
+        if s.viewing { s.status_line = "That product is no longer in the catalog" }
+        close_view(mut s)
+    }
+    else if s.listed_item() is .Some(it) && it.offer.shopify_product_id != s.variant_product_id { s.clear_variants() }
 }
 
 /// Replaces a stack's preview with the full list from `/api/v1/stacks/<slug>`.
 pub fn AppState.apply_stack(mut s: AppState, move full: omashop.model.Stack) {
     for i in 0..s.stacks.len() {
         if s.stacks[i].slug == full.slug {
+            let slug = if s.open_stack_index() == .Some(i) && s.selected_pick_index() is .Some(p) { s.picks[p].slug.clone() } else { "" }
             s.stacks[i] = move full
+            if !slug.is_empty() { select_stack_pick(mut s, i, slug) }
             return
         }
     }
 }
 
+priv fn select_stack_pick(mut s: AppState, stack: u64, slug: str) {
+    let there = s.stack_picks(stack)
+    for i in 0..there.len() {
+        if s.picks[there[i]].slug == slug {
+            s.selected_stack_pick = i
+            return
+        }
+    }
+    s.selected_stack_pick = 0u64
+    close_view(mut s)
+}
+
 pub fn AppState.apply_stacks(mut s: AppState, move stacks: Vec<omashop.model.Stack>) {
+    let selected = if s.selected_stack_idx < s.stacks.len() { s.stacks[s.selected_stack_idx].slug.clone() } else { "" }
+    let at: Option<u64> = .None
+    for i in 0..stacks.len() {
+        if stacks[i].slug == selected { at = .Some(i) }
+        // The list brings a preview of each stack; keep the full one already loaded.
+        for old in s.stacks {
+            if old.slug == stacks[i].slug && old.pick_slugs.len() > stacks[i].pick_slugs.len() {
+                stacks[i].pick_slugs = old.pick_slugs.clone()
+                stacks[i].pick_names = old.pick_names.clone()
+            }
+        }
+    }
     s.stacks = move stacks
     s.loading_stacks = false
-    if s.selected_stack_idx >= s.stacks.len() {
-        s.selected_stack_idx = 0u64
+    s.stacks_due = s.now_s + omashop.cache.OFFER_TTL_SECS
+    s.selected_stack_idx = at ?? 0u64
+    if at is .None && s.tab == .Stacks && s.stack_open {
+        s.stack_open = false
+        close_view(mut s)
+    }
+}
+
+/// Asks for prices and stacks again when the user acts on ones too old to trust.
+pub fn AppState.refresh_stale(mut s: AppState, mut fx: Vec<AppEffect>) {
+    if !s.loading_picks && s.now_s >= s.picks_due {
+        s.loading_picks = true
+        fx.push(AppEffect.FetchPicks { country: s.country.clone() })
+    }
+    // Stacks are first loaded when they are first looked at.
+    if !s.stacks.is_empty() && !s.loading_stacks && s.now_s >= s.stacks_due {
+        s.loading_stacks = true
+        fx.push(AppEffect.FetchStacks { country: s.country.clone() })
     }
 }
 
@@ -495,8 +654,9 @@ pub fn AppState.apply_search(mut s: AppState, move res: omashop.model.SearchResu
     } else {
         s.search_offers = res.offers
         s.selected_offer_idx = 0u64
-        s.reveal = true
-        s.clear_variants()
+        s.searched = .Some(s.searching.clone())
+        // Whatever was open was an older result.
+        if s.tab == .Search { close_view(mut s) }
     }
     s.search_next_cursor = res.next_cursor
     s.status_line = ""
@@ -512,6 +672,7 @@ pub fn AppState.apply_account(mut s: AppState, move acc: omashop.model.ShopAccou
         for addr in acc.addresses {
             if addr.id == acc.preferred_address_id || s.country == "US" {
                 if !addr.country.is_empty() {
+                    if addr.country != s.country { s.searched = .None }
                     s.country = addr.country.clone()
                     s.currency = country_default_currency(s.country)
                 }
@@ -534,13 +695,53 @@ pub fn country_default_currency(cc: str) -> str {
     else { "USD" }
 }
 
-priv fn begin_checkout(mut s: AppState) {
+priv fn begin_checkout(mut s: AppState, move items: Vec<str>) {
+    clear_checkout(mut s)
+    s.checkout_items = items
     s.overlay = .Checkout
     s.loading_checkout = true
-    s.checkout_submitting = false
+}
+
+/// Forgets the checkout on screen. Whatever its job answers now has nowhere to go.
+priv fn clear_checkout(mut s: AppState) {
+    s.checkout_items = []
+    s.checkout_job = 0u64
     s.checkout = .None
+    s.loading_checkout = false
+    s.checkout_submitting = false
     s.selected_instrument_idx = 0u64
 }
+
+priv fn show_overlay(mut s: AppState, overlay: Overlay) {
+    if overlay != .Checkout { clear_checkout(mut s) }
+    s.overlay = overlay
+}
+
+/// The answer of checkout job `job`, shown only if that is the checkout on screen.
+pub fn AppState.apply_checkout(mut s: AppState, job: u64, move co: omashop.model.CheckoutSession, paying: bool) {
+    if job != s.checkout_job || s.overlay != .Checkout {
+        if paying && co.status != "completed" {
+            s.error_banner = "${co.merchant_name} did not confirm your order. Look in Orders before you pay again."
+        }
+        return
+    }
+    // A choice of card holds only for the same list of cards.
+    let same = s.checkout is .Some(old) && s.selected_instrument_idx < co.instruments.len() &&
+        old.instruments[s.selected_instrument_idx].raw_json == co.instruments[s.selected_instrument_idx].raw_json
+    if !same { s.selected_instrument_idx = 0u64 }
+    s.loading_checkout = false
+    s.checkout_submitting = false
+    s.checkout = .Some(co)
+    start_hold(mut s)
+}
+
+priv fn start_hold(mut s: AppState) {
+    s.holding = true
+    s.hold += 1u64
+}
+
+/// A line of the checkout dialog.
+priv fn bought(quantity: u64, title: str, option: str) -> str { "${quantity} × ${omashop.model.with_option(title, option)}" }
 
 priv fn open_stack(mut s: AppState, mut fx: Vec<AppEffect>, index: u64) {
     s.selected_stack_idx = index
@@ -553,7 +754,7 @@ priv fn open_stack(mut s: AppState, mut fx: Vec<AppEffect>, index: u64) {
 }
 
 priv fn open_slug(mut s: AppState, mut fx: Vec<AppEffect>, slug: str) {
-    s.overlay = .None
+    show_overlay(mut s, .None)
     if s.pick_by_slug(slug) is .Some(_) {
         s.tab = .Curated
         s.category_idx = 0u64
@@ -563,6 +764,7 @@ priv fn open_slug(mut s: AppState, mut fx: Vec<AppEffect>, slug: str) {
             if s.picks[s.filtered_indices[pos]].slug == slug {
                 set_cursor(mut s, pos)
                 s.viewing = true
+                start_hold(mut s)
                 return
             }
         }
@@ -575,12 +777,13 @@ priv fn open_slug(mut s: AppState, mut fx: Vec<AppEffect>, slug: str) {
             return
         }
     }
-    if s.stacks.is_empty() {
+    // It may be in the part of the catalog still to come.
+    if s.stacks.is_empty() && !s.loading_stacks {
+        s.loading_stacks = true
+        fx.push(AppEffect.FetchStacks { country: s.country.clone() })
+    }
+    if s.picks.is_empty() || s.loading_picks || s.loading_stacks {
         s.pending_slug = slug.clone()
-        if !s.loading_stacks {
-            s.loading_stacks = true
-            fx.push(AppEffect.FetchStacks { country: s.country.clone() })
-        }
         return
     }
     s.error_banner = "Nothing called ${slug} in the catalog"
@@ -604,11 +807,14 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
     match move msg {
         .Noop => {}
         .WorkerReady => {}
+        .ThemeChanged => {}
+        .EndHold { hold } => if hold == s.hold { s.holding = false }
         .Quit => fx.push(AppEffect.Quit)
         .SelectTab { tab } => {
             s.tab = tab
             s.viewing = false
             s.stack_open = false
+            s.marked = false
             s.reveal = true
             s.error_banner = ""
             s.status_line = ""
@@ -625,6 +831,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         .SelectCategory { index } => {
             if index < 11u64 {
                 s.category_idx = index
+                s.marked = false
                 set_cursor(mut s, 0u64)
                 s.recompute_filtered()
             }
@@ -632,12 +839,14 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         .SetCuratedFilter { text } => {
             s.curated_filter = text
             s.viewing = false
+            s.marked = false
             set_cursor(mut s, 0u64)
             s.recompute_filtered()
         }
         .Move { by } => {
             let (at, len) = s.cursor()
             let to = at.to_i64() + by
+            s.marked = true
             if to >= 0i64 && to < len.to_i64() {
                 set_cursor(mut s, to.to_u64())
             } else if by > 1i64 && len > 0u64 && at.to_i64() / by < (len.to_i64() - 1i64) / by {
@@ -647,11 +856,13 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         }
         .OpenItem { index } => {
             if index < s.cursor().1 {
+                s.marked = true
                 if s.tab == .Stacks && !s.stack_open {
                     open_stack(mut s, mut fx, index)
                 } else {
                     set_cursor(mut s, index)
                     s.viewing = true
+                    start_hold(mut s)
                 }
             }
         }
@@ -672,6 +883,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             else if s.country == "CA" { s.country = "GB"; s.currency = "GBP" }
             else if s.country == "GB" { s.country = "DE"; s.currency = "EUR" }
             else { s.country = "US"; s.currency = "USD" }
+            s.searched = .None
             s.status_line = "Shopping in ${s.country}, ${s.currency}"
         }
         .ToggleAnimalFree => {
@@ -697,7 +909,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .SubmitSearch => {
-            let ran = !s.search_offers.is_empty() && s.search_query.trim() == s.searched_query
+            let ran = !s.loading_search && !s.search_offers.is_empty() && s.searched == .Some(s.search_query.trim())
             return reduce(mut s, if ran { .OpenSelected } else { .RunSearch })
         }
         .LoadMoreSearch => {
@@ -706,7 +918,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .FindSimilarSelected => {
-            if s.selected_item() is .Some(it) {
+            if s.listed_item() is .Some(it) {
                 s.tab = .Search
                 s.search_image_mime = ""
                 s.search_image_b64 = ""
@@ -721,8 +933,8 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         .PasteVisualSearch => {
             if !s.capturing_image {
                 s.tab = .Search
-                s.viewing = false
-                s.overlay = .None
+                close_view(mut s)
+                show_overlay(mut s, .None)
                 s.error_banner = ""
                 s.capturing_image = true
                 s.status_line = "Reading the clipboard"
@@ -732,8 +944,8 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         .SnipVisualSearch => {
             if !s.capturing_image {
                 s.tab = .Search
-                s.viewing = false
-                s.overlay = .None
+                close_view(mut s)
+                show_overlay(mut s, .None)
                 s.error_banner = ""
                 s.capturing_image = true
                 s.status_line = "Select part of the screen, or press Esc to cancel"
@@ -741,6 +953,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .ClearVisualSearch => {
+            s.searched = .None
             s.search_image_mime = ""
             s.search_image_b64 = ""
             s.search_image_label = ""
@@ -749,7 +962,8 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             s.search_like_label = ""
         }
         .ToggleWatchSelected => {
-            if s.selected_item() is .Some(it) {
+            if s.listed_item() is .Some(it) {
+                s.marked = true
                 let key = it.watch_key()
                 let kept: Vec<omashop.model.WatchItem> = []
                 for w in s.watchlist {
@@ -818,7 +1032,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         .OpenWatchItem { index } => {
             if index < s.watchlist.len() {
                 let w = s.watchlist[index].clone()
-                s.overlay = .None
+                show_overlay(mut s, .None)
                 if !w.slug.is_empty() {
                     open_slug(mut s, mut fx, w.slug)
                 } else if !w.buy_url.is_empty() {
@@ -837,7 +1051,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             fx.push(AppEffect.SaveWatchlist)
         }
         .LoadSelectedVariants => {
-            let pid = if s.selected_item() is .Some(it) { it.offer.shopify_product_id.clone() } else { "" }
+            let pid = if s.listed_item() is .Some(it) && !it.partner() { it.offer.shopify_product_id.clone() } else { "" }
             if !pid.is_empty() && !s.loading_variants {
                 s.loading_variants = true
                 s.variant_product_id = pid.clone()
@@ -845,34 +1059,10 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .SelectVariant { index } => {
-            if index < s.variants.len() {
-                s.selected_variant_idx = index
-                let v = s.variants[index].clone()
-                if s.selected_pick_index() is .Some(idx) {
-                    s.picks[idx].shopify_variant_id = v.id.clone()
-                    if v.price_cents > 0u64 {
-                        s.picks[idx].price_cents = v.price_cents
-                        s.picks[idx].price_formatted = omashop.model.format_money(v.price_cents, v.currency)
-                        s.picks[idx].currency = v.currency.clone()
-                    }
-                    s.picks[idx].available = v.available
-                    if !v.url.is_empty() { s.picks[idx].buy_url = v.url.clone() }
-                    if !v.checkout_url.is_empty() { s.picks[idx].checkout_url = v.checkout_url.clone() }
-                } else if s.tab == .Search && s.selected_offer_idx < s.search_offers.len() {
-                    s.search_offers[s.selected_offer_idx].shopify_variant_id = v.id.clone()
-                    s.search_offers[s.selected_offer_idx].variant_title = v.title.clone()
-                    if v.price_cents > 0u64 {
-                        s.search_offers[s.selected_offer_idx].price_cents = v.price_cents
-                        s.search_offers[s.selected_offer_idx].currency = v.currency.clone()
-                    }
-                    s.search_offers[s.selected_offer_idx].available = v.available
-                    if !v.url.is_empty() { s.search_offers[s.selected_offer_idx].product_url = v.url.clone() }
-                    if !v.checkout_url.is_empty() { s.search_offers[s.selected_offer_idx].checkout_url = v.checkout_url.clone() }
-                }
-            }
+            if index < s.variants.len() { s.chosen = .Some(s.variants[index].clone()) }
         }
         .OpenSelectedBuy => {
-            if s.selected_item() is .Some(it) {
+            if !s.holding && s.selected_item() is .Some(it) {
                 let target = it.buy_target()
                 if !target.is_empty() {
                     if !it.slug.is_empty() {
@@ -884,16 +1074,17 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .StartSelectedNativeCheckout => {
-            if s.selected_item() is .Some(it) {
+            if !s.holding && s.selected_item() is .Some(it) {
                 // Partner picks go through /go/:slug in the browser so the commission is kept.
                 if !it.native_checkout() { return reduce(mut s, .OpenSelectedBuy) }
-                begin_checkout(mut s)
+                if !it.offer.available { return fx }
+                begin_checkout(mut s, [bought(1u64, it.offer.title, it.offer.variant_title)])
                 if !it.slug.is_empty() {
                     fx.push(AppEffect.TrackClick { slug: it.slug.clone(), channel: it.channel.clone(), surface: "omashop-shop-cli" })
                 }
                 fx.push(AppEffect.CreateShopCheckout {
                     shop_domain: it.offer.merchant_domain
-                    merchant_name: it.offer.merchant_name
+                    merchant_name: it.shop()
                     variant_id: it.offer.shopify_variant_id
                     quantity: 1u64
                     country: s.country.clone()
@@ -901,12 +1092,12 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .AddSelectedToBag => {
-            if s.selected_item() is .Some(it) {
-                if it.offer.shopify_variant_id.is_empty() { return fx }
+            if !s.holding && s.selected_item() is .Some(it) {
+                if !it.native_checkout() || !it.offer.available { return fx }
                 let fallback_url = it.buy_target()
                 add_bag_item(mut s, omashop.model.BagItem {
                     merchant_domain: it.offer.merchant_domain
-                    merchant_name: it.offer.merchant_name
+                    merchant_name: it.shop()
                     shopify_variant_id: it.offer.shopify_variant_id
                     title: it.offer.title
                     variant_title: it.offer.variant_title
@@ -927,7 +1118,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .OpenOverlay { overlay } => {
-            s.overlay = overlay
+            show_overlay(mut s, overlay)
             if overlay == .Account && !s.loading_account {
                 s.loading_account = true
                 fx.push(AppEffect.FetchShopAccount)
@@ -937,18 +1128,18 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .Back => {
-            if s.overlay != .None { s.overlay = .None }
+            if s.overlay != .None { show_overlay(mut s, .None) }
             else if !s.error_banner.is_empty() { s.error_banner = "" }
             else if s.viewing {
-                s.viewing = false
-                s.reveal = true
+                close_view(mut s)
+                s.marked = true
             } else if s.stack_open {
                 s.stack_open = false
                 s.reveal = true
             }
         }
         .ToggleHelp => {
-            s.overlay = if s.overlay == .Help { .None } else { .Help }
+            show_overlay(mut s, if s.overlay == .Help { .None } else { .Help })
         }
         .BagInc { index } => {
             if index < s.bag.len() { s.bag[index].quantity += 1u64 }
@@ -978,7 +1169,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
                 }
             }
             if !group.is_empty() {
-                begin_checkout(mut s)
+                begin_checkout(mut s, group.map { g => bought(g.quantity, g.title, g.variant_title) })
                 fx.push(AppEffect.CreateBagCheckout {
                     shop_domain: merchant_domain
                     merchant_name: m_name
@@ -988,11 +1179,11 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .SelectPaymentInstrument { index } => {
-            s.selected_instrument_idx = index
+            if !s.checkout_submitting { s.selected_instrument_idx = index }
         }
         .ConfirmCompleteCheckout => {
             // Strict single-shot guard: never double-submit complete_checkout.
-            if s.checkout_submitting || s.loading_checkout {
+            if s.checkout_submitting || s.loading_checkout || s.holding || s.overlay != .Checkout {
                 return fx
             }
             if s.checkout is .Some(co) {
@@ -1010,7 +1201,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .OpenCheckoutContinueUrl => {
-            if s.checkout is .Some(co) {
+            if !s.checkout_submitting && !s.holding && s.checkout is .Some(co) {
                 if !co.continue_url.is_empty() {
                     fx.push(AppEffect.OpenBrowser { url: co.continue_url.clone() })
                     s.status_line = "Opened Shop checkout review in browser"

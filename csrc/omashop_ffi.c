@@ -9,11 +9,16 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #ifndef __APPLE__
+#include <fontconfig/fontconfig.h>
+#include <stdio.h>
 #include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
 #endif
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -45,6 +50,14 @@ static size_t curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata
     return n;
 }
 
+// Set when the app quits. Jobs marked droppable, which only read, then stop at once.
+static atomic_int g_bg_stop = 0;
+
+static int curl_stop_cb(void *droppable, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d) {
+    (void)a; (void)b; (void)c; (void)d;
+    return droppable && g_bg_stop;
+}
+
 static int do_curl_request(
     int32_t method, // 0 = GET, 1 = POST JSON
     const uint8_t *url_ptr, size_t url_len,
@@ -52,6 +65,7 @@ static int do_curl_request(
     uint64_t timeout_ms,
     uint8_t **out_data, size_t *out_len,
     size_t max_bytes,
+    int droppable,
     int64_t *out_status
 ) {
     pthread_once(&g_curl_once, init_curl_global);
@@ -111,6 +125,10 @@ static int do_curl_request(
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &mb);
 
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, curl_stop_cb);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, droppable ? curl : NULL);
+
     if (method == 1) {
         curl_easy_setopt(curl, CURLOPT_POST, 1L);
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body_ptr ? (const char *)body_ptr : "");
@@ -149,7 +167,7 @@ int32_t omashop_http_request(
     uint8_t *tmp = NULL;
     size_t len = 0;
     int64_t status = 0;
-    int rc = do_curl_request(method, url_ptr, url_len, body_ptr, body_len, timeout_ms, &tmp, &len, out_cap, &status);
+    int rc = do_curl_request(method, url_ptr, url_len, body_ptr, body_len, timeout_ms, &tmp, &len, out_cap, 0, &status);
     if (out_status) *out_status = status;
     if (out_len) *out_len = (uint64_t)len;
     if (rc != 0) return rc;
@@ -166,6 +184,7 @@ static int do_exec_argv(
     uint64_t timeout_ms,
     uint8_t **out_data, size_t *out_len,
     size_t max_bytes,
+    int droppable,
     int64_t *out_status
 ) {
     *out_data = NULL;
@@ -252,7 +271,7 @@ static int do_exec_argv(
         clock_gettime(CLOCK_MONOTONIC, &now_ts);
         uint64_t elapsed = (uint64_t)((now_ts.tv_sec - start_ts.tv_sec) * 1000LL +
                                       (now_ts.tv_nsec - start_ts.tv_nsec) / 1000000LL);
-        if (elapsed >= deadline_ms) {
+        if (elapsed >= deadline_ms || (droppable && g_bg_stop)) {
             timed_out = 1;
             break;
         }
@@ -341,7 +360,6 @@ typedef struct BgDone {
 static pthread_mutex_t g_bg_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_bg_cv = PTHREAD_COND_INITIALIZER;
 static int g_bg_inited = 0;
-static int g_bg_stop = 0;
 #ifdef __APPLE__
 static int g_bg_pipe[2] = { -1, -1 };
 #else
@@ -369,6 +387,21 @@ static void bg_signal_fd(void) {
 #endif
 }
 
+// Kinds that change something outside the app, or put a picker on screen; numbered in src/net.blood.
+static int is_droppable(uint32_t kind) {
+    switch (kind) {
+    case 12: // checkout create
+    case 14: // checkout complete
+    case 15: // click beacon
+    case 17: // logout
+    case 19: // screen snip
+    case 21: // notification
+        return 0;
+    default:
+        return 1;
+    }
+}
+
 static void *bg_worker_loop(void *arg) {
     (void)arg;
     for (;;) {
@@ -389,17 +422,20 @@ static void *bg_worker_loop(void *arg) {
         size_t res_len = 0;
         int64_t status = -1;
         int rc = -1;
-        if (job->mode == 0 || job->mode == 1) {
+        int droppable = is_droppable(job->kind);
+        if (droppable && g_bg_stop) {
+            // Quitting: nobody will see the answer.
+        } else if (job->mode == 0 || job->mode == 1) {
             size_t max_b = (job->kind == 4u) ? (6u * 1024u * 1024u) : (4u * 1024u * 1024u);
             rc = do_curl_request(
                 job->mode, job->arg1, job->arg1_len, job->arg2, job->arg2_len,
-                job->timeout_ms, &res, &res_len, max_b, &status
+                job->timeout_ms, &res, &res_len, max_b, droppable, &status
             );
             if (rc != 0) status = (int64_t)rc;
         } else if (job->mode == 2) {
             rc = do_exec_argv(
                 job->arg1, job->arg1_len, job->timeout_ms,
-                &res, &res_len, 4u * 1024u * 1024u, &status
+                &res, &res_len, 4u * 1024u * 1024u, droppable, &status
             );
             if (rc != 0) status = (int64_t)rc;
         }
@@ -622,6 +658,55 @@ int32_t omashop_bg_shutdown(void) {
     g_bg_inited = 0;
     pthread_mutex_unlock(&g_bg_mu);
     return 0;
+}
+
+// Makes the bundled title font (Instrument Serif, SIL OFL 1.1, share/fonts/OFL.txt) known to this
+// process. Fontconfig reads it by path, so it is given one that lives as long as the process.
+int32_t omashop_add_display_font(void) {
+#ifdef __APPLE__
+    return -1;
+#else
+    static const uint8_t font[] = {
+#embed "../share/fonts/instrument-serif-400.woff2"
+    };
+    int fd = memfd_create("instrument-serif", MFD_CLOEXEC);
+    if (fd < 0) return -1;
+    char path[64];
+    snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
+    if (write(fd, font, sizeof font) != (ssize_t)sizeof font ||
+        !FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path)) {
+        close(fd);
+        return -1;
+    }
+    return 0;
+#endif
+}
+
+// Watches the directory `path` for files, folders or links made in or moved into it. Returns a
+// non-blocking fd, or -1 where the OS has no inotify.
+int32_t omashop_watch_dir(const uint8_t *path_ptr, size_t path_len) {
+#ifdef __APPLE__
+    (void)path_ptr; (void)path_len;
+    return -1;
+#else
+    char path[4096];
+    if (!path_ptr || path_len == 0 || path_len >= sizeof path) return -1;
+    memcpy(path, path_ptr, path_len);
+    path[path_len] = '\0';
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return -1;
+    if (inotify_add_watch(fd, path, IN_CREATE | IN_CLOSE_WRITE | IN_MOVED_TO | IN_ONLYDIR) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+#endif
+}
+
+// Discards what the watch has reported, so its fd stops being readable.
+void omashop_watch_drain(int32_t fd) {
+    char buf[4096];
+    while (read(fd, buf, sizeof buf) > 0) {}
 }
 
 // Safely opens an http/https URL in the desktop browser via double-forked xdg-open.

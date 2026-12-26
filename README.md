@@ -2,7 +2,7 @@
 
 ![Omashop running on Omarchy with Vulkan](docs/screenshot.png)
 
-Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan (`pkg/ui` + `wgpu-native`) on Linux/Omarchy** and **Metal + AppKit on macOS Apple Silicon**. Features a full-width photo gallery, Omarchy / macOS dark & light theme parity, the vetted animal-free picks from [upgraded.living](https://upgraded.living), clipboard & screen-snip visual search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via Shopify's official `shop` CLI.
+Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan (`pkg/ui` + `wgpu-native`) on Linux/Omarchy** and **Metal + AppKit on macOS Apple Silicon**. Features a full-width photo gallery, live Omarchy themes and macOS dark & light, the vetted animal-free picks from [upgraded.living](https://upgraded.living), clipboard & screen-snip visual search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via Shopify's official `shop` CLI.
 
 ## Features
 

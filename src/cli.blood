@@ -74,7 +74,7 @@ priv fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
 
 priv fn is_gui_flag(a: str) -> bool {
     a == "--headless-render" || a == "--frames" || a == "--tab" ||
-    a == "--overlay" || a == "--query" || a == "--visual-image"
+    a == "--overlay" || a == "--query" || a == "--visual-image" || a == "--size"
 }
 
 /// Returns true only when `args` explicitly requests launching the native GUI window.
@@ -511,7 +511,7 @@ Usage:
   omashop --version | --help
 
 Headless visual QA:
-  omashop --headless-render <out.png> [--frames 2] [--tab curated|stacks|search|orders] [--overlay help|bag|account|watchlist] [--visual-image PATH]
+  omashop --headless-render <out.png> [--frames 2] [--tab curated|stacks|search|orders] [--overlay help|bag|account|watchlist] [--visual-image PATH] [--size 1280x800]
 """)
     print_out("\n")
 }

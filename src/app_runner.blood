@@ -476,6 +476,8 @@ pub fn run_gui(
     initial_query: str,
     initial_visual_image: str,
     sync_bootstrap: bool,
+    win_w: f32,
+    win_h: f32,
 ) -> u8 needs {
     ui.WindowHost, omashop.net.RawNet, std.sys.Env, std.sys.Fs, std.sys.Process
 } {
@@ -638,7 +640,7 @@ pub fn run_gui(
     while !r.should_exit() && !quit_flag {
         clean = false
         r.sh.clear()
-        let spec = ui.app.WindowSpec.standard(1280.0, 800.0)
+        let spec = ui.app.WindowSpec.standard(win_w, win_h)
         r.sh.window_with(ui.app.MAIN, "Omashop", spec)
         if bg_fd >= 0i32 {
             r.sh.fd(bg_fd, .WorkerReady)

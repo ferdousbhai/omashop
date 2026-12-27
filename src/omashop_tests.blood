@@ -365,7 +365,7 @@ test "cli formatters emit explicit empty states, bounded limits, showing N of M 
     let txt = omashop.cli.format_picks_text(picks, 1u64)
     assert txt.contains("[A] p1 — Blackout Mask")
     assert !txt.contains("Steel Kettle")
-    assert txt.contains("Showing 1 of 2 picks")
+    assert txt.contains("More picks match")
     assert !txt.contains("\u{1b}")
 
     let js = omashop.cli.format_picks_json(picks, 1u64)

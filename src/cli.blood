@@ -251,7 +251,7 @@ pub fn format_picks_text(picks: Vec<omashop.model.Pick>, limit: u64) -> str {
         b.push_byte(10u8)
     }
     if total > shown {
-        b.push_str("Showing ${shown} of ${total} picks. Narrow with --category/--grade/--q or pass --limit ${total}.\n")
+        b.push_str("More picks match. Narrow with --category/--grade/--q or raise --limit.\n")
     }
     b.to_str() catch { _ => "" }
 }
@@ -317,10 +317,10 @@ pub fn format_stacks_text(stacks: Vec<omashop.model.Stack>, limit: u64) -> str {
         let st = stacks[i]
         b.push_str("${st.slug} — ${st.name}  ${st.total_formatted}")
         if !st.savings_formatted.is_empty() { b.push_str(" (save ${st.savings_formatted})") }
-        b.push_str("  (${st.item_count} picks)\n")
+        b.push_byte(10u8)
     }
     if total > shown {
-        b.push_str("Showing ${shown} of ${total} stacks. Pass --limit ${total} to see all.\n")
+        b.push_str("More stacks are available. Raise --limit to see them.\n")
     }
     b.to_str() catch { _ => "" }
 }

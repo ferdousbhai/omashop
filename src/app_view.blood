@@ -446,7 +446,7 @@ priv fn draw_field(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.sta
         }
         let spec = ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: if value.is_empty() { k.field_empty } else { k.field } }
         match s.tab {
-            .Curated => v.field(FIELD, "Search ${s.picks.len()} picks", value, spec, { move txt => .SetCuratedFilter { text: move txt } })
+            .Curated => v.field(FIELD, "Search picks", value, spec, { move txt => .SetCuratedFilter { text: move txt } })
             .Search => {
                 v.field(FIELD, "Search all of Shopify", value, spec, { move txt => .SetSearchQuery { text: move txt } })
                 v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SubmitSearch)
@@ -504,8 +504,8 @@ priv fn draw_curated(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.s
 }
 
 priv fn savings_line(st: omashop.model.Stack) -> str {
-    if st.savings_formatted.is_empty() { return "${st.item_count} picks" }
-    "${st.item_count} picks. Saves ${st.savings_formatted} against ${st.comparable_label}."
+    if st.savings_formatted.is_empty() { return "" }
+    "Saves ${st.savings_formatted} against ${st.comparable_label}."
 }
 
 priv fn draw_stacks(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>, mut nav: Nav, cols: u64) {

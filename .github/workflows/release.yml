@@ -150,7 +150,13 @@ jobs:
           (cd artifacts && sha256sum omashop-*.tar.gz install.sh > SHA256SUMS)
           cat artifacts/SHA256SUMS
           cat > artifacts/RELEASE_NOTES.md <<'NOTES'
-          Native shopping app and CLI written in pure Blood + Vulkan (Linux / Omarchy) and Metal (macOS arm64), showcasing 100 vetted animal-free picks from upgraded.living, visual clipboard/screenshot search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via the official shop CLI.
+          Native shopping app and CLI written in pure Blood + Vulkan (Linux / Omarchy) and Metal (macOS arm64), showcasing the vetted animal-free picks from upgraded.living, visual clipboard/screenshot search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via the official shop CLI.
+
+          New in this release:
+
+          - Redesigned around large photos. Every pick and every item in a stack is shown, and the window follows Omarchy theme changes live.
+          - Safer buying. Chosen options, sellers and prices always match what is checked out, a double click cannot start a checkout, and a payment the shop did not confirm is never offered again.
+          - A confirmed order leaves the bag.
 
           Install on Omarchy / Arch Linux:
 

@@ -154,9 +154,12 @@ jobs:
 
           New in this release:
 
-          - Redesigned around large photos. Every pick and every item in a stack is shown, and the window follows Omarchy theme changes live.
+          - Pick counts are gone from the search box, stacks and CLI.
+
+          New in 0.3:
+
+          - Redesigned around large photos, following Omarchy theme changes live.
           - Safer buying. Chosen options, sellers and prices always match what is checked out, a double click cannot start a checkout, and a payment the shop did not confirm is never offered again.
-          - A confirmed order leaves the bag.
 
           Install on Omarchy / Arch Linux:
 

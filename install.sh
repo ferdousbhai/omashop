@@ -11,7 +11,7 @@
 set -euo pipefail
 
 REPO="ferdousbhai/omashop"
-RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.3.0}"
+RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.3.1}"
 BASE_URL="${OMASHOP_RELEASES:-https://github.com/$REPO/releases/download/$RELEASE_TAG}"
 WITH_SKILL=0
 USER_INSTALL=0

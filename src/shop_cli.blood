@@ -80,6 +80,11 @@ pub fn argv_checkout_create_bag(shop_domain: str, items: Vec<omashop.model.BagIt
     ["shop", "checkout", "create", "--arguments", payload, "--format", "json"]
 }
 
+/// Reads a checkout back after a pause, which gives a payment that was not confirmed time to settle.
+pub fn argv_checkout_get_later(shop_domain: str, checkout_id: str) -> Vec<str> {
+    ["sh", "-c", "sleep 3; exec \"$@\"", "sh", "shop", "checkout", "get", "--id=${checkout_id}", "--shop", shop_domain.clone(), "--format", "json"]
+}
+
 /// Completes a `ready_for_complete` checkout with the exact user-confirmed payment instrument
 /// (injecting ONLY `"selected":true` at the root of the exact returned instrument object, last, so
 /// that it holds over a `"selected":false` the shop sent).

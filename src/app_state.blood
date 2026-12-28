@@ -302,6 +302,9 @@ pub fn AppState.new(api_base: str, palette: omashop.theme.Palette) -> AppState {
 }
 
 pub fn AppState.recompute_filtered(mut s: AppState) {
+    // Best first: the words are in the name, then elsewhere, then only as part of other words.
+    let named: Vec<u64> = []
+    let worded: Vec<u64> = []
     let out: Vec<u64> = []
     let want_cat = CATEGORY_SLUGS[s.category_idx]
     let q = s.curated_filter.trim()
@@ -317,10 +320,14 @@ pub fn AppState.recompute_filtered(mut s: AppState) {
                 omashop.model.contains_ci(p.verdict, q) ||
                 omashop.model.contains_ci(p.category_label, q)
             if !hit { continue }
+            if omashop.model.has_word_ci(p.name, q) { named.push(i); continue }
+            if ([p.brand, p.slot, p.verdict, p.category_label].any { t => omashop.model.has_word_ci(t, q) }) { worded.push(i); continue }
         }
         out.push(i)
     }
-    s.filtered_indices = out
+    for i in worded { named.push(i) }
+    for i in out { named.push(i) }
+    s.filtered_indices = named
     if s.selected_pick_pos >= s.filtered_indices.len() {
         s.selected_pick_pos = 0u64
     }
@@ -733,7 +740,7 @@ pub fn AppState.apply_checkout(mut s: AppState, job: u64, move co: omashop.model
     let refused = "${co.merchant_name} did not confirm your order. Look in Orders before you pay again."
     let unconfirmed = paying && co.status != "completed"
     if job != s.checkout_job || s.overlay != .Checkout {
-        if unconfirmed { s.error_banner = refused }
+        if unconfirmed { s.error_banner = refused; s.status_line = "" }
         return
     }
     // One answer per job.

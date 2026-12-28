@@ -30,6 +30,19 @@ foreground = "#4c4f69"
     assert lp.radius == 8.0
 }
 
+test "a search for picks puts whole words first" {
+    for yes in ["Fry Pan", "pan", "Pans, steel", "Heritage pan-set", "Panel and pan"] { assert omashop.model.has_word_ci(yes, "Pan") }
+    for no in ["Panel", "Japan", "Company", "Paneer é", ""] { assert !omashop.model.has_word_ci(no, "pan") }
+    let s = omashop.fixtures.t_app()
+    s.picks[0u64].name = "Red Light Panel"
+    s.picks[1u64].verdict = "Best pan"
+    s.picks[2u64].name = "Fry Pan"
+    s.curated_filter = "pan"
+    s.recompute_filtered()
+    assert s.filtered_indices.len() == 3u64
+    assert s.filtered_indices[0u64] == 2u64 && s.filtered_indices[1u64] == 1u64 && s.filtered_indices[2u64] == 0u64
+}
+
 test "format_money and extract_host and url_encode and image_url work cleanly" {
     assert omashop.model.format_money(2995u64, "USD") == "$29.95"
     assert omashop.model.format_money(4000u64, "USD") == "$40"
@@ -38,6 +51,10 @@ test "format_money and extract_host and url_encode and image_url work cleanly" {
     assert omashop.model.display_money(149500u64, "USD") == "$1,495"
     assert omashop.model.display_money(100205u64, "CAD") == "CA$1,002.05"
     assert omashop.model.format_money(8005u64, "CAD") == "CA$80.05"
+    // Yen and won have no hundredths; forints and Taiwan dollars do.
+    assert omashop.model.format_money(5800u64, "JPY") == "JPY 5800"
+    assert omashop.model.display_money(48000u64, "KRW") == "KRW 48,000"
+    assert omashop.model.display_money(365000u64, "HUF") == "HUF 3,650"
     assert omashop.model.extract_host("https://store.example.com/cart/1:1?shcgid=1") == "store.example.com"
     assert omashop.model.url_encode("rain jacket & coat") == "rain%20jacket%20%26%20coat"
     assert omashop.model.image_url("https://cdn.shopify.com/s/files/1/a.jpg", 400u64) == "https://cdn.shopify.com/s/files/1/a.jpg?width=400"

@@ -200,16 +200,17 @@ pub fn CheckoutSession.differs(co: CheckoutSession, asked: Vec<CheckoutLine>) ->
         asked.any { l => units(asked, l.variant_id) != units(co.lines, l.variant_id) }
 }
 
-/// Formats minor currency units (cents) as a compact human price string.
 /// As `format_money`, with a comma between thousands: for the window, not for output that scripts read.
 pub fn display_money(cents: u64, currency: str) -> str {
-    let units = cents / 100u64
+    let units = if has_no_cents(currency) { cents } else { cents / 100u64 }
     if units < 1000u64 { return format_money(cents, currency) }
     let plain = "${units}"
     format_money(cents, currency).replace(plain, "${plain[0u64..plain.len() - 3u64]},${plain[plain.len() - 3u64..]}")
 }
 
+/// Formats an amount in the currency's smallest unit (cents, or whole yen) as a compact price.
 pub fn format_money(cents: u64, currency: str) -> str {
+    if has_no_cents(currency) { return "${currency} ${cents}" }
     let whole = cents / 100u64
     let frac = cents % 100u64
     let sym = if currency == "USD" || currency.is_empty() {
@@ -316,6 +317,29 @@ pub fn contains_ci(haystack: str, needle: str) -> bool {
     let h = to_lower_ascii(haystack)
     let n = to_lower_ascii(needle)
     h.contains(n)
+}
+
+/// `needle` is in `haystack` as whole words, or their plural: "pan" is in "Fry Pans", not in "Panel".
+pub fn has_word_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return false }
+    let h = to_lower_ascii(haystack)
+    let n = to_lower_ascii(needle)
+    let i: u64 = 0u64
+    while i + n.len() <= h.len() {
+        if h[i..].starts_with(n) && (i == 0u64 || !in_word(h.byte(i - 1u64))) {
+            let end = i + n.len()
+            if end < h.len() && h.byte(end) == 115u8 { end += 1u64 }
+            if end == h.len() || !in_word(h.byte(end)) || !in_word(h.byte(i + n.len())) { return true }
+        }
+        i += 1u64
+        // Never cut inside a character of several bytes.
+        while i < h.len() && h.byte(i) >= 128u8 && h.byte(i) < 192u8 { i += 1u64 }
+    }
+    false
+}
+
+priv fn in_word(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c >= 128u8
 }
 
 pub fn to_lower_ascii(s: str) -> str {
@@ -843,7 +867,7 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
             // An amount that cannot be read is left out, never shown as nothing to pay.
             let amt = t.u64_or("amount", std.u64.MAX) catch { _ => std.u64.MAX }
             if amt == std.u64.MAX || currency.is_empty() { continue }
-            let fmt = format_money(if has_no_cents(currency) { amt * 100u64 } else { amt }, currency)
+            let fmt = format_money(amt, currency)
             if kind == "total" { total_formatted = fmt }
             else if kind == "subtotal" { subtotal_formatted = fmt }
             else if kind == "fulfillment" || kind == "shipping" { shipping_formatted = fmt }
@@ -926,7 +950,7 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
 
 /// Currencies whose smallest unit is the whole one, so their amounts are not in hundredths.
 priv fn has_no_cents(currency: str) -> bool {
-    "JPY KRW VND CLP PYG UGX XAF XOF XPF".split(" ").contains(currency)
+    "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split(" ").contains(currency)
 }
 
 /// Bookmarked product tracked locally for price drops and restocks (never stores a catalog DB).

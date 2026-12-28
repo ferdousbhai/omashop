@@ -157,10 +157,38 @@ test "safety 16: a payment is sent once, and one the shop did not confirm is not
             // An Enter that was still on its way to the Buy button behind the dialog.
             assert omashop.fixtures.t_do(mut t.s, .StartSelectedNativeCheckout).is_empty() && t.s.checkout_submitting
             t_answer(mut t, pay, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 1i64, reply)
+            // Read back a few times, during which nothing can be paid.
+            for i in 0..PAYMENT_LOOKUPS {
+                assert t.n == pay + i + 1u64 && t.s.checkout_submitting
+                assert omashop.fixtures.t_do(mut t.s, .ConfirmCompleteCheckout).is_empty()
+                t_answer(mut t, t.n, omashop.net.JOB_SHOP_CHECKOUT_GET, 0i64, CHECKOUT)
+            }
+            assert t.n == pay + PAYMENT_LOOKUPS
             let .Some(after) = t.s.checkout else { assert false; return }
             assert after.messages[0u64].contains("Look in Orders") && after.continue_url == "https://shop.app/c"
             assert !t.s.checkout_submitting && omashop.fixtures.t_do(mut t.s, .ConfirmCompleteCheckout).is_empty()
         }
+    }
+}
+
+test "safety 16: a payment that went through without an answer is found" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        for closed in [false, true] {
+            let t = t_rig()
+            let _ = t_run(mut t, .OpenItem { index: 0u64 })
+            let _ = t_run(mut t, .AddSelectedToBag)
+            let pay = t_pay(mut t, t_run(mut t, .CheckoutMerchantBag { merchant_domain: "manta.com" }))
+            if closed { let _ = omashop.fixtures.t_do(mut t.s, .Back) }
+            t_answer(mut t, pay, omashop.net.JOB_SHOP_CHECKOUT_COMPLETE, 1i64, "")
+            t_answer(mut t, t.n, omashop.net.JOB_SHOP_CHECKOUT_GET, 0i64, CHECKOUT.replace("ready_for_complete", "complete_in_progress"))
+            assert t.s.bag.len() == 1u64
+            t_answer(mut t, t.n, omashop.net.JOB_SHOP_CHECKOUT_GET, 0i64, CHECKOUT.replace("ready_for_complete", "completed"))
+            assert t.s.bag.is_empty() && t.s.error_banner.is_empty() && !t.s.checkout_submitting
+            if closed { assert t.s.checkout is .None }
+            else if t.s.checkout is .Some(co) { assert co.status == "completed" } else { assert false }
+        }
+        let argv = omashop.shop.argv_checkout_get_later("m.com", "gid://shopify/Checkout/a?key=b")
+        assert argv[7u64] == "--id=gid://shopify/Checkout/a?key=b" && argv[9u64] == "m.com"
     }
 }
 

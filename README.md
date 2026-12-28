@@ -31,7 +31,7 @@ Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan 
 
 ## Install
 
-**Omarchy / Arch Linux** (`x86_64` and `aarch64`, SHA-256 verified):
+**Omarchy / Arch Linux** (`x86_64` and `aarch64`, signed package; `omarchy update` brings later versions):
 
 ```sh
 curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash

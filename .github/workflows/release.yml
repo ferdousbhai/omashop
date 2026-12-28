@@ -5,8 +5,10 @@ on:
     tags:
       - 'v*'
 
+# Builds and drafts the release. bin/release, run on the maintainer's machine,
+# adds the signed packages and publishes it; the signing key never leaves there.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -26,6 +28,11 @@ jobs:
             blood_host: macos-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    # To attest where the tarballs were built, which bin/release checks before it signs.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -125,15 +132,21 @@ jobs:
           tar -C dist -czf "dist/${stage}.tar.gz" "${stage}"
           ls -lh "dist/${stage}.tar.gz"
 
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/omashop-*.tar.gz
+
       - uses: actions/upload-artifact@v4
         with:
           name: omashop-${{ matrix.target }}
           path: dist/omashop-*.tar.gz
 
-  publish:
-    name: Publish GitHub Release
+  draft:
+    name: Draft GitHub Release
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -142,7 +155,7 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Compute SHA256SUMS and publish release
+      - name: Compute SHA256SUMS and draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -154,7 +167,7 @@ jobs:
 
           New in this release:
 
-          - Pick counts are gone from the search box, stacks and CLI.
+          - On Omarchy and Arch Linux, Omashop is now a signed package: run the install command once more, and `omarchy update` brings every later version.
 
           New in 0.3:
 
@@ -174,7 +187,7 @@ jobs:
           ```
           NOTES
           sed -i 's/^          //' artifacts/RELEASE_NOTES.md
-          gh release create "${GITHUB_REF_NAME}" \
+          gh release create "${GITHUB_REF_NAME}" --draft --verify-tag \
             artifacts/omashop-*.tar.gz \
             artifacts/install.sh \
             artifacts/SHA256SUMS \

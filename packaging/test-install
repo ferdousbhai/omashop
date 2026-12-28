@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Run install.sh against the real pacman, inside a throwaway Arch container:
+#   docker run --rm -v "$PWD:/source:ro" archlinux:base-devel bash /source/packaging/test-install
+# Packages the published tarballs named in the PKGBUILD, signed with a key made here.
+set -euo pipefail
+[[ -e /.dockerenv || -e /run/.containerenv ]] || { echo 'Only run this in a throwaway container.' >&2; exit 1; }
+step() { printf '\n==> %s\n' "$*"; }
+# `! command` never stops a `set -e` script, so a command that must fail goes through this.
+refute() { if "$@"; then echo "Should have failed: $*" >&2; exit 1; fi; }
+
+cp -r /source/packaging /source/install.sh /tmp/
+cd /tmp
+shared="$(sed -n '/^# --- add_signed_repo (shared) ---$/,/^# --- end add_signed_repo ---$/p' install.sh | sed '1d;$d' | sha256sum | cut -d' ' -f1)"
+[[ $shared == "$(cat packaging/add_signed_repo.sha256)" ]] || { echo 'add_signed_repo differs from the shared copy.' >&2; exit 1; }
+
+step 'Preparing the system'
+sed -i '/^\[options\]$/a DisableSandbox' /etc/pacman.conf
+pacman-key --init
+if [[ $(uname -m) == aarch64 ]]; then pacman-key --populate archlinuxarm; else pacman-key --populate archlinux; fi
+kernel="$(pacman -Qq | grep -E '^linux-(aarch64|firmware)' || true)"
+# shellcheck disable=SC2086
+[[ -z $kernel ]] || pacman -Rdd --noconfirm $kernel
+pacman -Syu --needed --noconfirm base-devel npm
+
+step 'Building the repositories'
+useradd -m builder
+# shellcheck source=packaging/PKGBUILD disable=SC2154
+source packaging/PKGBUILD
+# shellcheck disable=SC2154
+version=$pkgver releases=$url/releases/download
+mkdir tarballs
+for arch in x86_64 aarch64; do
+  curl -fsSL --output-dir tarballs -O "$releases/v$version/omashop-$version-$arch.tar.gz"
+done
+chown -R builder packaging tarballs
+as_builder() { runuser -u builder -- env HOME=/home/builder "$@"; }
+as_builder gpg --batch --passphrase '' --quick-generate-key 'Omashop test' ed25519 sign never
+fingerprint="$(as_builder gpg --with-colons --list-keys 'Omashop test' | awk -F: '$1 == "fpr" { print $10; exit }')"
+install -d -o builder /srv/omashop
+as_builder packaging/build-repo tarballs /srv/omashop "$fingerprint"
+sed -i "s/^SIGNING_KEY_FINGERPRINT=.*/SIGNING_KEY_FINGERPRINT=$fingerprint/" install.sh
+export OMASHOP_RELEASES=file:///srv/omashop
+
+installed() { # expected pkgver-pkgrel
+  [[ $(pacman -Q omashop-bin) == "omashop-bin $1" ]]
+  for f in /usr/bin/omashop /usr/lib/omashop/omashop /usr/lib/omashop/libwgpu_native.so \
+    /usr/share/applications/omashop.desktop /usr/share/icons/hicolor/scalable/apps/omashop.svg; do
+    [[ $(pacman -Qqo "$f") == omashop-bin ]]
+  done
+  pacman -Qkk omashop-bin
+  [[ ! -e /usr/share/licenses/omashop ]]
+  [[ $(omashop --version) == *"$version"* ]]
+  LD_LIBRARY_PATH=/usr/lib/omashop ldd /usr/lib/omashop/omashop > ldd.txt
+  refute grep 'not found' ldd.txt
+}
+
+step 'A wrong key is refused and changes nothing'
+sed "s/^SIGNING_KEY_FINGERPRINT=.*/SIGNING_KEY_FINGERPRINT=$(printf '0%.0s' {1..40})/" install.sh > wrong-key.sh
+before="$(sha256sum /etc/pacman.conf)"
+refute bash wrong-key.sh
+[[ $(sha256sum /etc/pacman.conf) == "$before" ]]
+refute pacman -Q omashop-bin
+
+step 'Fresh install, piped as the site gives it'
+bash < install.sh
+installed "$version-1"
+
+step 'Running it again, on Omarchy'
+install -m755 /dev/null /usr/local/bin/omarchy-pkg-add
+mkdir -p ~/.config/omarchy
+bash < install.sh
+# `omarchy refresh pacman` rewrites pacman.conf and then runs this hook.
+sed -i '/pacman.d\/omashop/d' /etc/pacman.conf
+bash ~/.config/omarchy/hooks/pre-refresh-pacman.d/omashop*
+installed "$version-1"
+[[ $(grep -c 'pacman.d/omashop' /etc/pacman.conf) == 1 ]]
+
+step 'Taking over a copy the 0.2.1 installer put in /usr'
+pacman -R --noconfirm omashop-bin
+curl -fsSL "$releases/v0.2.1/install.sh" -o old.sh
+env -u OMASHOP_RELEASES bash < old.sh
+[[ $(omashop --version) == *0.2.1* ]]
+refute pacman -Qo /usr/bin/omashop
+bash < install.sh
+installed "$version-1"
+
+step 'Installing for one user needs no package'
+runuser -u builder -- env -u OMASHOP_RELEASES HOME=/home/builder OMASHOP_RELEASE_TAG="v$version" bash -s -- --user < install.sh
+[[ $(runuser -u builder -- env HOME=/home/builder /home/builder/.local/bin/omashop --version) == *"$version"* ]]
+
+step 'A later version arrives with a system update'
+sed -i 's/^pkgrel=.*/pkgrel=2/' packaging/PKGBUILD
+rm -f /srv/omashop/*
+as_builder packaging/build-repo tarballs /srv/omashop "$fingerprint"
+pacman -Syu --noconfirm
+installed "$version-2"
+
+step 'All passed'

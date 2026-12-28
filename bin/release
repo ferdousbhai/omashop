@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Finish the release that a pushed tag drafted (.github/workflows/release.yml): package its Linux
+# tarballs, sign them with the local key, add the repositories to the draft and publish it.
+# Usage: bin/release <version>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=${1:?usage: bin/release <version>}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid version.' >&2; exit 1; }
+tag=v$version
+repo=ferdousbhai/omashop
+fingerprint=$(sed -n 's/^SIGNING_KEY_FINGERPRINT=//p' install.sh)
+gpg --batch --list-secret-keys "$fingerprint" >/dev/null
+commit=$(git rev-parse "$tag^{commit}")
+[[ $commit == "$(gh api "repos/$repo/commits/$tag" --jq .sha)" ]] || { echo 'Local and remote tags disagree.' >&2; exit 1; }
+[[ $(git show "$commit:install.sh") == *"OMASHOP_RELEASE_TAG:-$tag}"* ]] || { echo "install.sh at $tag installs another release." >&2; exit 1; }
+
+run=$(gh run list --repo "$repo" --workflow release.yml --commit "$commit" --branch "$tag" --event push --json databaseId --jq '.[0].databaseId // empty')
+[[ -n $run ]] || { echo "No Release run for $tag yet." >&2; exit 1; }
+gh run watch "$run" --repo "$repo" --exit-status
+# Only a draft is filled, so nobody ever downloads half a repository.
+[[ $(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft) == true ]] || { echo "$tag is already published." >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/tarballs"
+for arch in x86_64 aarch64; do
+  tarball=omashop-$version-$arch.tar.gz
+  gh release download "$tag" --repo "$repo" --pattern "$tarball" --dir "$work/tarballs"
+  gh attestation verify "$work/tarballs/$tarball" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag" --source-digest "$commit" --deny-self-hosted-runners >/dev/null
+  sum=$(sha256sum "$work/tarballs/$tarball" | cut -d' ' -f1)
+  sed -i "s/^sha256sums_$arch=.*/sha256sums_$arch=('$sum')/" packaging/PKGBUILD
+done
+sed -i "s/^pkgver=.*/pkgver=$version/; s/^pkgrel=.*/pkgrel=1/" packaging/PKGBUILD
+packaging/build-repo "$work/tarballs" "$work/repo" "$fingerprint"
+
+gh release upload "$tag" --repo "$repo" --clobber "$work/repo"/*
+digests=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | "\(.digest)  \(.name)"')
+for f in "$work/repo"/*; do
+  grep -qxF "sha256:$(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")" <<< "$digests" || { echo "$(basename "$f") did not upload intact; not publishing." >&2; exit 1; }
+done
+gh release edit "$tag" --repo "$repo" --draft=false --latest
+echo "Published $tag. Commit packaging/PKGBUILD and copy it to omarchy-pkgs."

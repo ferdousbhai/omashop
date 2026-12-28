@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build the signed pacman repositories (omashop for x86_64, omashop-aarch64) from the release tarballs.
+# Usage: packaging/build-repo <tarball-dir> <out-dir> <signing-key-fingerprint>
+# The recipe only repackages prebuilt binaries, so both architectures build on either.
+set -euo pipefail
+tarballs="$(realpath "$1")" out="$(realpath -m "$2")" fingerprint="$3"
+cd "$(dirname "$0")"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$out"
+for arch in x86_64 aarch64; do
+  mkdir -p "$work/$arch"
+  cp PKGBUILD "$work/$arch/"
+  printf 'source /etc/makepkg.conf\nCARCH=%s\nPKGEXT=.pkg.tar.zst\n' "$arch" > "$work/$arch.conf"
+  (
+    cd "$work/$arch"
+    env -u PKGEXT PACKAGER="$(sed -n 's/^# Maintainer: //p' PKGBUILD)" SRCDEST="$tarballs" PKGDEST="$work/$arch" BUILDDIR="$work/build-$arch" \
+      makepkg --config "$work/$arch.conf" --nodeps --noconfirm
+  )
+  packages=("$work/$arch"/omashop-bin-*-"$arch.pkg.tar.zst")
+  [[ ${#packages[@]} == 1 && -f ${packages[0]} ]] || { echo "Expected one $arch package." >&2; exit 1; }
+  package="$(basename "${packages[0]}")"
+  cp "${packages[0]}" "$out/"
+  (
+    cd "$out"
+    gpg --batch --yes --local-user "$fingerprint" --detach-sign "$package"
+    gpg --verify "$package.sig" "$package"
+    repo=omashop
+    [[ $arch == x86_64 ]] || repo=omashop-aarch64
+    repo-add --sign --key "$fingerprint" "$repo.db.tar.gz" "$package"
+    # GitHub releases hold no symlinks, and pacman asks only for these names.
+    for f in "$repo.db" "$repo.files"; do
+      rm -f "$f" "$f.sig"
+      mv "$f.tar.gz" "$f"
+      mv "$f.tar.gz.sig" "$f.sig"
+    done
+    gpg --armor --export "$fingerprint" > "$repo-signing-key.asc"
+  )
+done

@@ -81,3 +81,19 @@ jobs:
           ./bin/build
           ls -lh build/omashop
           ./bin/run --version
+
+      - name: Install the published release on macOS
+        if: runner.os == 'macOS'
+        run: |
+          version="$(sed -n 's/^pkgver=//p' packaging/PKGBUILD)"
+          OMASHOP_RELEASE_TAG="v$version" /bin/bash -s -- --user < install.sh
+          "$HOME/.local/bin/omashop" --version | grep -F "$version"
+
+  package:
+    name: Package install (Arch x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, take over and update in a clean system
+        run: docker run --rm -v "$PWD:/source:ro" archlinux:base-devel bash /source/packaging/test-install

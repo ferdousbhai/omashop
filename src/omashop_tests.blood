@@ -413,3 +413,58 @@ test "every theme's quiet text reads on its background" {
         assert omashop.theme.contrast(p.accent_fg, p.accent) >= 4.5
     }
 }
+
+test "shop CLI and notification argvs guard against leading-dash flag injection and clamp limits" {
+    let ord = omashop.shop.argv_orders("-weird", "active", 99u64)
+    assert ord.contains("--query") && ord.contains("-weird")
+    assert ord.contains("--limit") && ord.contains("25")
+    assert omashop.cli.MAX_ORDERS_LIMIT == 25u64
+
+    let prod = omashop.shop.argv_product_get("-prod")
+    assert prod.len() == 7u64 && prod[3u64] == "--id" && prod[4u64] == "-prod"
+
+    let notify = omashop.alerts.argv_notify("-50% drop", "-body")
+    assert notify[2u64].contains(" -- \"$1\" \"$2\"")
+}
+
+test "CheckWatchlistNow refreshes both Shopify lookups and partner picks in a mixed watchlist" {
+    let s = omashop.fixtures.t_app()
+    s.watchlist = [
+        omashop.model.WatchItem {
+            key: "gid://shopify/Product/1"
+            slug: ""
+            shopify_product_id: "gid://shopify/Product/1"
+            shopify_variant_id: ""
+            name: "Shopify Item"
+            merchant_name: "Shop"
+            currency: "USD"
+            baseline_price_cents: 5000u64
+            last_price_cents: 5000u64
+            last_available: true
+            target_price_cents: 0u64
+            buy_url: "https://shop.example.com/p"
+            buy_channel: "shopify-ucp"
+            last_checked_secs: 0u64
+        },
+        omashop.model.WatchItem {
+            key: "partner"
+            slug: "partner"
+            shopify_product_id: ""
+            shopify_variant_id: ""
+            name: "Partner Pick"
+            merchant_name: "Manta"
+            currency: "USD"
+            baseline_price_cents: 3500u64
+            last_price_cents: 3500u64
+            last_available: true
+            target_price_cents: 0u64
+            buy_url: "https://upgraded.living/go/partner"
+            buy_channel: "affiliate"
+            last_checked_secs: 0u64
+        },
+    ]
+    let fx = omashop.state.reduce(mut s, .CheckWatchlistNow)
+    let has_lookup = fx.any { f => f is .CheckWatchlist { .. } }
+    let has_picks = fx.any { f => f is .FetchPicks { .. } }
+    assert has_lookup && has_picks
+}

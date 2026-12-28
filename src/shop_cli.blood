@@ -22,22 +22,25 @@ pub fn argv_logout() -> Vec<str> {
 
 pub fn argv_orders(query: str, activity: str, limit: u64) -> Vec<str> {
     let args: Vec<str> = ["shop", "order", "search"]
-    if !query.trim().is_empty() {
-        args.push(query.trim())
+    let q = query.trim()
+    if !q.is_empty() {
+        args.push("--query")
+        args.push(q)
     }
     if !activity.is_empty() {
         args.push("--activity")
         args.push(activity.clone())
     }
+    let lim = if limit == 0u64 { 1u64 } else if limit > 25u64 { 25u64 } else { limit }
     args.push("--limit")
-    args.push("${limit}")
+    args.push("${lim}")
     args.push("--format")
     args.push("json")
     args
 }
 
 pub fn argv_product_get(product_id: str) -> Vec<str> {
-    ["shop", "catalog", "get", product_id.clone(), "--format", "json"]
+    ["shop", "catalog", "get", "--id", product_id.clone(), "--format", "json"]
 }
 
 pub fn argv_checkout_create(shop_domain: str, variant_id: str, quantity: u64, country: str) -> Vec<str> {
@@ -82,7 +85,9 @@ pub fn argv_checkout_create_bag(shop_domain: str, items: Vec<omashop.model.BagIt
 /// that it holds over a `"selected":false` the shop sent).
 pub fn argv_checkout_complete(shop_domain: str, checkout_id: str, instrument_raw_json: str) -> Vec<str> {
     let trimmed = instrument_raw_json.trim()
-    let selected_obj = if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() > 2u64 {
+    let selected_obj = if trimmed == "{}" {
+        "{\"selected\":true}"
+    } else if trimmed.starts_with("{") && trimmed.ends_with("}") && trimmed.len() > 2u64 {
         "${trimmed[0u64..trimmed.len() - 1u64]},\"selected\":true}"
     } else {
         trimmed

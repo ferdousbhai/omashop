@@ -44,6 +44,9 @@ bin/run --headless-render out.png --frames 2  # offscreen Vulkan render check
 bin/run picks --json                          # headless CLI
 ```
 
+- **Subtractive UI & clean copy**: keep views, CLI help/errors, `README.md`, and `docs/skills/omashop/SKILL.md` minimal; cut redundant controls, repeated CTAs, restating subtitles, and defensive hedges (`slop-detector --max-warnings=0` on markdown docs).
+- **Verify & ship**: pass `bin/test`, `bin/build`, and `bin/run --headless-render <tmp.png> --frames 2` (with isolated XDG dirs), push straight to `main`, watch GitHub Actions CI green, and note if the locally installed `omashop` binary lags `HEAD`.
+
 ## Releasing
 
 1. Bump `VERSION` in `src/cli.blood` and `RELEASE_TAG` in `install.sh`, write the notes in `.github/workflows/release.yml`, push, then push the tag `vX.Y.Z`. CI builds the tarballs and drafts the release.

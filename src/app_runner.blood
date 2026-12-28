@@ -305,22 +305,27 @@ priv fn dispatch_effects(
             }
             .FetchShopAccount => {
                 next_job_id += 1u64
+                s.account_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_ACCOUNT, omashop.shop.argv_account(), 15000u64)
             }
             .StartShopLogin => {
                 next_job_id += 1u64
+                s.account_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_LOGIN_START, omashop.shop.argv_login_start(), 20000u64)
             }
             .WaitShopLogin => {
                 next_job_id += 1u64
+                s.account_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_LOGIN_WAIT, omashop.shop.argv_login_wait(), 95000u64)
             }
             .LogoutShop => {
                 next_job_id += 1u64
+                s.account_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_LOGOUT, omashop.shop.argv_logout(), 15000u64)
             }
             .FetchShopOrders { query, activity } => {
                 next_job_id += 1u64
+                s.orders_job = next_job_id
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SHOP_ORDERS, omashop.shop.argv_orders(query, activity, 20u64), 20000u64)
             }
             .FetchProductVariants { product_id } => {
@@ -486,6 +491,7 @@ priv fn apply_result(
             s.photo_retry.insert(m.tag.clone(), s.now_s + PHOTO_RETRY_SECS)
         }
     } else if res.kind == omashop.net.JOB_SHOP_ACCOUNT {
+        if res.job_id != s.account_job { return }
         if !res.body.is_empty() {
             let acc = omashop.model.parse_shop_account_json(res.body)
             let fx = s.apply_account(move acc)
@@ -494,6 +500,7 @@ priv fn apply_result(
             s.loading_account = false
         }
     } else if res.kind == omashop.net.JOB_SHOP_LOGIN_START || res.kind == omashop.net.JOB_SHOP_LOGIN_WAIT {
+        if res.job_id != s.account_job { return }
         s.loading_account = false
         let lp = omashop.model.parse_shop_login_json(res.body)
         if lp.signed_in {
@@ -507,12 +514,16 @@ priv fn apply_result(
             s.login_pending = .Some(lp)
         }
     } else if res.kind == omashop.net.JOB_SHOP_LOGOUT {
+        if res.job_id != s.account_job { return }
         s.loading_account = false
         s.account = omashop.model.ShopAccount { signed_in: false, email: "", name: "", preferred_address_id: "", addresses: [], error_message: "" }
         s.orders = []
+        s.orders_job = 0u64
+        s.loading_orders = false
         s.login_pending = .None
         s.status_line = "Signed out of Shop"
     } else if res.kind == omashop.net.JOB_SHOP_ORDERS {
+        if res.job_id != s.orders_job || !s.account.signed_in { return }
         s.loading_orders = false
         s.orders = omashop.model.parse_shop_orders_json(res.body)
         let now_s = omashop.net.now_unix_secs()
@@ -607,7 +618,7 @@ priv fn apply_result(
             if meta is .Some(m) { s.take_from_bag(m.bag) }
             s.status_line = if co.order_id.is_empty() { "Order confirmed" } else { "Order confirmed (${co.order_id})" }
             // Refresh orders list in background
-            let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchShopOrders { query: "", activity: "all" }]
+            let fx: Vec<omashop.state.AppEffect> = [omashop.state.AppEffect.FetchShopOrders { query: s.orders_query.clone(), activity: s.orders_activity.clone() }]
             dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
         }
         s.apply_checkout(res.job_id, co, res.kind == omashop.net.JOB_SHOP_CHECKOUT_COMPLETE)
@@ -768,7 +779,7 @@ priv fn run_loop(
     if !initial_slug.is_empty() {
         let fx = omashop.state.reduce(mut s, .OpenSlug { slug: initial_slug.clone() })
         if sync_bootstrap && s.open_stack_index() is .Some(_) {
-            let resp = omashop.net.get_sync("${s.api_base}/api/v1/stacks/${initial_slug}?via=omashop", 10000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
+            let resp = omashop.net.get_sync("${s.api_base}/api/v1/stacks/${omashop.model.url_encode(initial_slug)}?via=omashop", 10000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
             if omashop.model.parse_stack_json(resp.body) is .Some(full) { s.apply_stack(move full) }
         }
         dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)

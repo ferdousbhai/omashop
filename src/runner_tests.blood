@@ -230,3 +230,69 @@ test "safety 18: a confirmed order leaves the bag, and nothing else does" {
         assert t.s.bag.len() == 2u64
     }
 }
+
+test "safety 19: stale search, orders, and account replies are dropped after country switch, clear, or logout" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        t.s.tab = .Search
+        t.s.search_query = "kettle"
+        let s1 = t_run(mut t, .SubmitSearch)
+        let _ = t_run(mut t, .CycleCountry)
+        assert !t.s.loading_search && t.s.search_job == 0u64
+        let body = r#"{"offers":[{"title":"Kettle","priceCents":100,"currency":"USD","available":true,"merchantName":"F","productUrl":"https://f.example.com/a"}]}"#
+        t_answer(mut t, s1, omashop.net.JOB_SEARCH, 200i64, body)
+        assert t.s.search_offers.is_empty()
+
+        let s2 = t_run(mut t, .SubmitSearch)
+        let _ = t_run(mut t, .ClearVisualSearch)
+        t_answer(mut t, s2, omashop.net.JOB_SEARCH, 200i64, body)
+        assert t.s.search_offers.is_empty()
+
+        // Stale order and account answers after logout must never repopulate state.
+        let acc_job = t_run(mut t, .RefreshAccount)
+        let acc_ok = r#"{"ok":true,"data":{"buyer":{"email":"a@b.com","first_name":"A"},"addresses":[]}}"#
+        t_answer(mut t, acc_job, omashop.net.JOB_SHOP_ACCOUNT, 0i64, acc_ok)
+        assert t.s.account.signed_in
+        let ord_old = t_run(mut t, .SetOrdersActivity { activity: "active" })
+        let ord_new = t_run(mut t, .SetOrdersActivity { activity: "past" })
+        let ord_a = r##"{"ok":true,"data":{"orders":[{"id":"o1","name":"#1","merchant_name":"A","status":"Shipped"}]}}"##
+        let ord_p = r##"{"ok":true,"data":{"orders":[{"id":"o2","name":"#2","merchant_name":"B","status":"Delivered"}]}}"##
+        t_answer(mut t, ord_new, omashop.net.JOB_SHOP_ORDERS, 0i64, ord_p)
+        t_answer(mut t, ord_old, omashop.net.JOB_SHOP_ORDERS, 0i64, ord_a)
+        assert t.s.orders.len() == 1u64 && t.s.orders[0u64].id == "o2"
+
+        let ord_late = t_run(mut t, .RefreshOrders)
+        let logout_job = t_run(mut t, .LogoutShop)
+        t_answer(mut t, logout_job, omashop.net.JOB_SHOP_LOGOUT, 0i64, "{}")
+        t_answer(mut t, ord_late, omashop.net.JOB_SHOP_ORDERS, 0i64, ord_a)
+        t_answer(mut t, acc_job, omashop.net.JOB_SHOP_ACCOUNT, 0i64, acc_ok)
+        assert !t.s.account.signed_in && t.s.orders.is_empty()
+    }
+}
+
+test "safety 20: URL FFI rejects non-http schemes and ASCII control characters" {
+    provide { omashop.net.RawNet } {
+        assert !omashop.net.open_browser("file:///etc/passwd")
+        assert !omashop.net.open_browser("javascript:alert(1)")
+        assert !omashop.net.open_browser("https://example.com\nnewline")
+        assert !omashop.net.open_browser("https://example.com\rcarriage")
+        let bad = try omashop.net.get_sync("https://example.com\nfoo", 1000u64)
+        assert bad.is_err()
+        let bad_scheme = try omashop.net.get_sync("file:///etc/hosts", 1000u64)
+        assert bad_scheme.is_err()
+    }
+}
+
+test "safety 21: cache treats future timestamps from backwards clock skew as stale" {
+    provide { std.sys.Host } {
+        omashop.cache.save_json("skew_test", std.bytes.of_str("{\"picks\":[]}"), 5000u64)
+        let .Some(future_blob) = omashop.cache.load_json("skew_test", 4000u64, omashop.cache.OFFER_TTL_SECS) else { assert false; return }
+        assert !future_blob.fresh && future_blob.age_secs > omashop.cache.OFFER_TTL_SECS
+
+        let .Some(fresh_blob) = omashop.cache.load_json("skew_test", 5480u64, omashop.cache.OFFER_TTL_SECS) else { assert false; return }
+        assert fresh_blob.fresh && fresh_blob.age_secs == 480u64
+
+        let .Some(expired_blob) = omashop.cache.load_json("skew_test", 5481u64, omashop.cache.OFFER_TTL_SECS) else { assert false; return }
+        assert !expired_blob.fresh && expired_blob.age_secs == 481u64
+    }
+}

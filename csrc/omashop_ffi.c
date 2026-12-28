@@ -34,16 +34,47 @@ typedef struct {
     uint8_t *data;
     size_t len;
     size_t cap;
+    size_t max_cap;
     int overflow;
 } MemBuf;
 
+static int url_is_safe(const uint8_t *ptr, size_t len) {
+    if (!ptr || len < 8 || len > 8192) return 0;
+    for (size_t i = 0; i < len; i++) {
+        if (ptr[i] < 0x20 || ptr[i] == 0x7f) return 0;
+    }
+    return memcmp(ptr, "https://", 8) == 0 || memcmp(ptr, "http://", 7) == 0;
+}
+
 static size_t curl_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
     MemBuf *b = (MemBuf *)userdata;
-    size_t n = size * nmemb;
-    if (n == 0) return 0;
-    if (b->len + n > b->cap) {
+    if (size != 0 && nmemb > SIZE_MAX / size) {
         b->overflow = 1;
         return 0;
+    }
+    size_t n = size * nmemb;
+    if (n == 0) return 0;
+    if (n > b->max_cap || b->len > b->max_cap - n) {
+        b->overflow = 1;
+        return 0;
+    }
+    if (b->len + n > b->cap) {
+        size_t ncap = b->cap > 0 ? b->cap : 16384;
+        while (ncap < b->len + n) {
+            if (ncap > b->max_cap / 2) {
+                ncap = b->max_cap;
+                break;
+            }
+            ncap *= 2;
+        }
+        if (ncap > b->max_cap) ncap = b->max_cap;
+        uint8_t *nb = (uint8_t *)realloc(b->data, ncap);
+        if (!nb) {
+            b->overflow = 1;
+            return 0;
+        }
+        b->data = nb;
+        b->cap = ncap;
     }
     memcpy(b->data + b->len, ptr, n);
     b->len += n;
@@ -73,16 +104,11 @@ static int do_curl_request(
     *out_len = 0;
     *out_status = 0;
 
-    if (!url_ptr || url_len == 0 || url_len > 8192) return -1;
+    if (!url_is_safe(url_ptr, url_len)) return -3;
     char *url = (char *)malloc(url_len + 1);
     if (!url) return -2;
     memcpy(url, url_ptr, url_len);
     url[url_len] = '\0';
-
-    if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0) {
-        free(url);
-        return -3;
-    }
 
     CURL *curl = curl_easy_init();
     if (!curl) {
@@ -90,14 +116,15 @@ static int do_curl_request(
         return -4;
     }
 
-    uint8_t *buf = (uint8_t *)malloc(max_bytes > 0 ? max_bytes : 1);
+    size_t init_cap = max_bytes < 16384 ? max_bytes : 16384;
+    uint8_t *buf = (uint8_t *)malloc(init_cap > 0 ? init_cap : 1);
     if (!buf) {
         curl_easy_cleanup(curl);
         free(url);
         return -5;
     }
 
-    MemBuf mb = { .data = buf, .len = 0, .cap = max_bytes, .overflow = 0 };
+    MemBuf mb = { .data = buf, .len = 0, .cap = init_cap, .max_cap = max_bytes, .overflow = 0 };
     struct curl_slist *hdrs = NULL;
     hdrs = curl_slist_append(hdrs, "Accept: application/json, image/*, */*;q=0.8");
     if (method == 1) {
@@ -118,6 +145,9 @@ static int do_curl_request(
 #endif
 #ifdef CURLOPT_PROTOCOLS_STR
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https,http");
+#endif
+#ifdef CURLOPT_REDIR_PROTOCOLS_STR
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https,http");
 #endif
     long tms = (timeout_ms > 0 && timeout_ms < 120000) ? (long)timeout_ms : 12000L;
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, tms);
@@ -144,7 +174,7 @@ static int do_curl_request(
     free(url);
 
     if (rc != CURLE_OK) {
-        free(buf);
+        free(mb.data);
         return (int)(-(100 + (int)rc));
     }
 
@@ -205,6 +235,10 @@ static int do_exec_argv(
         while (i < argv_len && copy[i] != '\0') i++;
         i++;
     }
+    if (i < argv_len) {
+        free(copy);
+        return -7;
+    }
     argv[argc] = NULL;
     if (argc == 0 || argv[0][0] == '\0') {
         free(copy);
@@ -227,22 +261,28 @@ static int do_exec_argv(
         return -5;
     }
     if (pid == 0) {
+        setpgid(0, 0);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            close(devnull);
+            if (devnull != STDIN_FILENO) {
+                dup2(devnull, STDIN_FILENO);
+                close(devnull);
+            }
         }
-        dup2(pfd[1], STDOUT_FILENO);
+        if (pfd[1] != STDOUT_FILENO) dup2(pfd[1], STDOUT_FILENO);
         int errnull = open("/dev/null", O_WRONLY);
         if (errnull >= 0) {
-            dup2(errnull, STDERR_FILENO);
-            close(errnull);
+            if (errnull != STDERR_FILENO) {
+                dup2(errnull, STDERR_FILENO);
+                close(errnull);
+            }
         }
-        close(pfd[0]);
-        close(pfd[1]);
+        if (pfd[0] != STDOUT_FILENO) close(pfd[0]);
+        if (pfd[1] != STDOUT_FILENO) close(pfd[1]);
         execvp(argv[0], argv);
         _exit(127);
     }
+    setpgid(pid, pid);
 
     close(pfd[1]);
     free(copy);
@@ -256,8 +296,9 @@ static int do_exec_argv(
     size_t len = 0;
     if (!buf) {
         close(pfd[0]);
+        kill(-pid, SIGKILL);
         kill(pid, SIGKILL);
-        waitpid(pid, NULL, 0);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
         return -6;
     }
 
@@ -269,8 +310,9 @@ static int do_exec_argv(
     for (;;) {
         struct timespec now_ts;
         clock_gettime(CLOCK_MONOTONIC, &now_ts);
-        uint64_t elapsed = (uint64_t)((now_ts.tv_sec - start_ts.tv_sec) * 1000LL +
-                                      (now_ts.tv_nsec - start_ts.tv_nsec) / 1000000LL);
+        int64_t elapsed_i = (int64_t)(now_ts.tv_sec - start_ts.tv_sec) * 1000LL +
+                            (int64_t)(now_ts.tv_nsec - start_ts.tv_nsec) / 1000000LL;
+        uint64_t elapsed = elapsed_i > 0 ? (uint64_t)elapsed_i : 0ULL;
         if (elapsed >= deadline_ms || (droppable && g_bg_stop)) {
             timed_out = 1;
             break;
@@ -313,10 +355,11 @@ static int do_exec_argv(
 read_done:
     close(pfd[0]);
     if (timed_out) {
+        kill(-pid, SIGKILL);
         kill(pid, SIGKILL);
     }
     int wstatus = 0;
-    waitpid(pid, &wstatus, 0);
+    while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {}
     if (timed_out) {
         free(buf);
         *out_status = -2;
@@ -334,7 +377,6 @@ read_done:
 
 // Non-blocking background worker pool (6 threads for fast gallery thumbnails) with wakeup fd.
 #define BG_WORKERS 6
-#define BG_MAX_Q 128
 
 typedef struct BgJob {
     uint64_t job_id;
@@ -360,6 +402,7 @@ typedef struct BgDone {
 static pthread_mutex_t g_bg_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_bg_cv = PTHREAD_COND_INITIALIZER;
 static int g_bg_inited = 0;
+static int g_bg_started = 0;
 #ifdef __APPLE__
 static int g_bg_pipe[2] = { -1, -1 };
 #else
@@ -498,8 +541,11 @@ int32_t omashop_bg_init(void) {
     int fd = g_bg_efd;
 #endif
     g_bg_stop = 0;
+    g_bg_started = 0;
     for (int i = 0; i < BG_WORKERS; i++) {
-        pthread_create(&g_bg_threads[i], NULL, bg_worker_loop, NULL);
+        if (pthread_create(&g_bg_threads[i], NULL, bg_worker_loop, NULL) == 0) {
+            g_bg_started++;
+        }
     }
     g_bg_inited = 1;
     pthread_mutex_unlock(&g_bg_mu);
@@ -622,15 +668,17 @@ int32_t omashop_bg_shutdown(void) {
         pthread_mutex_unlock(&g_bg_mu);
         return 0;
     }
+    int n_threads = g_bg_started;
     g_bg_stop = 1;
     pthread_cond_broadcast(&g_bg_cv);
     pthread_mutex_unlock(&g_bg_mu);
 
-    for (int i = 0; i < BG_WORKERS; i++) {
+    for (int i = 0; i < n_threads; i++) {
         pthread_join(g_bg_threads[i], NULL);
     }
 
     pthread_mutex_lock(&g_bg_mu);
+    g_bg_started = 0;
     while (g_q_head) {
         BgJob *j = g_q_head;
         g_q_head = j->next;
@@ -690,7 +738,7 @@ int32_t omashop_watch_dir(const uint8_t *path_ptr, size_t path_len) {
     return -1;
 #else
     char path[4096];
-    if (!path_ptr || path_len == 0 || path_len >= sizeof path) return -1;
+    if (!path_ptr || path_len == 0 || path_len >= sizeof path || memchr(path_ptr, '\0', path_len) != NULL) return -1;
     memcpy(path, path_ptr, path_len);
     path[path_len] = '\0';
     int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -705,21 +753,18 @@ int32_t omashop_watch_dir(const uint8_t *path_ptr, size_t path_len) {
 
 // Discards what the watch has reported, so its fd stops being readable.
 void omashop_watch_drain(int32_t fd) {
+    if (fd < 0) return;
     char buf[4096];
     while (read(fd, buf, sizeof buf) > 0) {}
 }
 
 // Safely opens an http/https URL in the desktop browser via double-forked xdg-open.
 int32_t omashop_open_url(const uint8_t *url_ptr, size_t url_len) {
-    if (!url_ptr || url_len < 8 || url_len > 8192) return -1;
+    if (!url_is_safe(url_ptr, url_len)) return -3;
     char *url = (char *)malloc(url_len + 1);
     if (!url) return -2;
     memcpy(url, url_ptr, url_len);
     url[url_len] = '\0';
-    if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0) {
-        free(url);
-        return -3;
-    }
     pid_t p1 = fork();
     if (p1 < 0) {
         free(url);
@@ -734,7 +779,7 @@ int32_t omashop_open_url(const uint8_t *url_ptr, size_t url_len) {
                 dup2(dn, STDIN_FILENO);
                 dup2(dn, STDOUT_FILENO);
                 dup2(dn, STDERR_FILENO);
-                close(dn);
+                if (dn > STDERR_FILENO) close(dn);
             }
 #ifdef __APPLE__
             char *argv[] = { "open", url, NULL };
@@ -747,7 +792,7 @@ int32_t omashop_open_url(const uint8_t *url_ptr, size_t url_len) {
         }
         _exit(0);
     }
-    waitpid(p1, NULL, 0);
+    while (waitpid(p1, NULL, 0) < 0 && errno == EINTR) {}
     free(url);
     return 0;
 }

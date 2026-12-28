@@ -101,14 +101,16 @@ if [ "$(uname -s)" = "Darwin" ]; then
   fi
   tmp="$(mktemp -t omashop-clip.XXXXXX)"
   trap 'rm -f "$tmp"' EXIT
-  if osascript -e "set f to open for access POSIX file \"$tmp\" with write permission" \
+  if osascript -e 'on run argv' \
+               -e 'set f to open for access POSIX file (item 1 of argv) with write permission' \
                -e 'set eof f to 0' \
                -e 'try' \
                -e '  write (the clipboard as «class PNGf») to f' \
                -e 'on error' \
                -e '  write (the clipboard as JPEG picture) to f' \
                -e 'end try' \
-               -e 'close access f' >/dev/null 2>&1 && [ -s "$tmp" ]; then
+               -e 'close access f' \
+               -e 'end run' -- "$tmp" >/dev/null 2>&1 && [ -s "$tmp" ]; then
     cat "$tmp"
     exit 0
   fi
@@ -125,9 +127,9 @@ if printf '%s\n' "$types" | grep -qx "text/uri-list"; then
   case "$uri" in
     file://*)
       p="${uri#file://}"
-      p="${p//%20/ }"
+      p="$(printf '%s' "$p" | sed 's/%20/ /g')"
       if [ -f "$p" ]; then
-        exec cat "$p"
+        exec cat -- "$p"
       fi
       ;;
   esac
@@ -142,8 +144,9 @@ exit 2"#
 pub fn argv_snip_screen() -> Vec<str> {
     let script = r#"set -eu
 if [ "$(uname -s)" = "Darwin" ]; then
-  tmp="$(mktemp -t omashop-snip.XXXXXX).jpg"
-  trap 'rm -f "$tmp"' EXIT
+  dir="$(mktemp -d -t omashop-snip.XXXXXX)"
+  trap 'rm -rf "$dir"' EXIT
+  tmp="$dir/snip.jpg"
   screencapture -i -x -t jpg "$tmp" || exit 2
   [ -s "$tmp" ] || exit 2
   cat "$tmp"
@@ -158,9 +161,9 @@ exec grim -g "$geom" -t jpeg -q 85 -"#
 /// Fires a cross-platform desktop notification (`notify-send` on Linux, `osascript` on macOS).
 pub fn argv_notify(title: str, body: str) -> Vec<str> {
     let script = r#"if [ "$(uname -s)" = "Darwin" ]; then
-  exec osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2"
+  exec osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' -- "$1" "$2"
 else
-  exec notify-send -a Omashop -i omashop "$1" "$2"
+  exec notify-send -a Omashop -i omashop -- "$1" "$2"
 fi"#
     ["/bin/sh", "-c", script, "omashop-notify", title.clone(), body.clone()]
 }
@@ -600,7 +603,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=${bin_path} alerts check --notify
+ExecStart="${bin_path}" alerts check --notify
 """
             let tmr = """
 [Unit]

@@ -505,6 +505,7 @@ priv fn draw_curated(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.s
 
 priv fn savings_line(st: omashop.model.Stack) -> str {
     if st.savings_formatted.is_empty() { return "" }
+    if st.comparable_label.is_empty() { return "Saves ${st.savings_formatted}." }
     "Saves ${st.savings_formatted} against ${st.comparable_label}."
 }
 
@@ -829,7 +830,7 @@ priv fn draw_overlay(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.s
 
 priv fn draw_account(s: omashop.state.AppState, k: Kit, mut v: ui.View<omashop.state.Msg>) {
     if !s.account.signed_in {
-        v.text("why", "Browsing and browser checkout work without an account. Connecting Shop adds saved addresses, order tracking and native checkout.", k.body)
+        v.text("why", "Connect Shop for saved addresses, order tracking, and native checkout.", k.body)
         draw_login(s, k, mut v)
         return
     }

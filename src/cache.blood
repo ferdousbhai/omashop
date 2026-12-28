@@ -42,9 +42,10 @@ pub fn load_json(name: str, now_secs: u64, max_ttl_secs: u64) -> Option<CachedBl
     if bytes.is_empty() { return .None }
     let ts_txt = std.sys.Fs.read_text("${base}/${name}.ts") catch { _ => "0" }
     let ts = std.num.parse_u64(ts_txt.trim()) catch { _ => 0u64 }
-    let age = if now_secs >= ts { now_secs - ts } else { 0u64 }
+    let valid_ts = ts > 0u64 && now_secs >= ts
+    let age = if valid_ts { now_secs - ts } else { OFFER_TTL_SECS + 1u64 }
     let ttl = if max_ttl_secs > OFFER_TTL_SECS { OFFER_TTL_SECS } else { max_ttl_secs }
-    .Some(CachedBlob { bytes, fresh: ts > 0u64 && age <= ttl, age_secs: age })
+    .Some(CachedBlob { bytes, fresh: valid_ts && age <= ttl, age_secs: age })
 }
 
 pub fn image_cache_path(url: str) -> str needs { std.sys.Env } {

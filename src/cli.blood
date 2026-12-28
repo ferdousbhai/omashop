@@ -11,7 +11,7 @@ pub const MAX_SEARCH_LIMIT: u64 = 25u64
 pub const DEFAULT_WATCH_LIMIT: u64 = 20u64
 pub const MAX_WATCH_LIMIT: u64 = 100u64
 pub const DEFAULT_ORDERS_LIMIT: u64 = 15u64
-pub const MAX_ORDERS_LIMIT: u64 = 50u64
+pub const MAX_ORDERS_LIMIT: u64 = 25u64
 pub const DEFAULT_ALERTS_LIMIT: u64 = 20u64
 pub const MAX_ALERTS_LIMIT: u64 = 40u64
 
@@ -496,7 +496,7 @@ pub fn format_alerts_text(events: Vec<omashop.model.AlertEvent>, watched_count: 
 
 pub fn print_help() needs { std.sys.Stdio } {
     print_out("""
-omashop ${VERSION} — Native Omarchy Shop app (Pure Blood + Vulkan + Shopify Catalog)
+omashop ${VERSION} — Native shopping app and CLI for upgraded.living and Shopify Catalog
 
 Usage:
   omashop [open [slug]]                   Launch native desktop window
@@ -762,6 +762,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             } }
         } else {
             let url = "${api_base}/api/v1/search?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=${limit}"
+            if !currency.is_empty() { url.push("&currency=${omashop.model.url_encode(currency)}") }
             if animal_free { url.push("&animalFree=1") }
             if !max_p.is_empty() { url.push("&maxPrice=${omashop.model.url_encode(max_p)}") }
             let r = omashop.net.get_sync(url, 15000u64) catch { e => {
@@ -873,7 +874,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                     std.sys.Stdio.eprintln("omashop watch add: ${e.message}. Nothing was changed. Try: omashop watch list")
                     return 1u8
                 } }
-                let offers = omashop.model.parse_lookup_json(resp.body)
+                let offers = if resp.status == 200i64 { omashop.model.parse_lookup_json(resp.body) } else { [] }
                 if !offers.is_empty() {
                     let off = offers[0u64]
                     new_item_opt = .Some(omashop.model.WatchItem {
@@ -940,8 +941,13 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             let nm = new_item.name.clone()
             let key_added = new_item.key.clone()
             let pr = omashop.model.format_money(new_item.last_price_cents, new_item.currency)
+            let added_json = if json_mode { omashop.alerts.serialize_watchlist_json([new_item.clone()]) } else { "" }
             updated.push(move new_item)
             omashop.alerts.save_watchlist(updated)
+            if json_mode {
+                print_out(added_json)
+                return 0u8
+            }
             print_out("Watching ${nm} (${pr}) — ${updated.len()} item(s) total. Undo: omashop watch rm ${key_added}\n")
             return 0u8
         }
@@ -1088,7 +1094,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             .Ok(bytes) => {
                 if json_mode {
                     std.sys.Stdio.write_out(bytes) catch { _ => {} }
-                    print_out("\n")
+                    if bytes.is_empty() || bytes[bytes.len() - 1u64] != 10u8 { print_out("\n") }
                     return 0u8
                 }
                 let acc = omashop.model.parse_shop_account_json(bytes)
@@ -1127,7 +1133,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             .Ok(bytes) => {
                 if json_mode {
                     std.sys.Stdio.write_out(bytes) catch { _ => {} }
-                    print_out("\n")
+                    if bytes.is_empty() || bytes[bytes.len() - 1u64] != 10u8 { print_out("\n") }
                     return 0u8
                 }
                 let orders = omashop.model.parse_shop_orders_json(bytes)

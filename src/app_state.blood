@@ -249,11 +249,13 @@ pub struct AppState {
     // Native Shop CLI account, bag, orders, checkout
     pub account: omashop.model.ShopAccount
     pub loading_account: bool = false
+    pub account_job: u64 = 0u64
     pub login_pending: Option<omashop.model.ShopLoginPending> = .None
     pub orders: Vec<omashop.model.ShopOrder> = []
     pub orders_query: str = ""
     pub orders_activity: str = "all"
     pub loading_orders: bool = false
+    pub orders_job: u64 = 0u64
     pub bag: Vec<omashop.model.BagItem> = []
     pub checkout: Option<omashop.model.CheckoutSession> = .None
     pub selected_instrument_idx: u64 = 0u64
@@ -930,6 +932,9 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             else if s.country == "GB" { s.country = "DE"; s.currency = "EUR" }
             else { s.country = "US"; s.currency = "USD" }
             s.searched = .None
+            s.search_job = 0u64
+            s.loading_search = false
+            s.search_next_cursor = ""
             s.status_line = "Shopping in ${s.country}, ${s.currency}"
         }
         .ToggleAnimalFree => {
@@ -1000,6 +1005,8 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         }
         .ClearVisualSearch => {
             s.searched = .None
+            s.search_job = 0u64
+            s.loading_search = false
             s.search_image_mime = ""
             s.search_image_b64 = ""
             s.search_image_label = ""
@@ -1058,20 +1065,25 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             if !s.checking_watchlist {
                 s.checking_watchlist = true
                 let ids: Vec<str> = []
+                let need_picks = false
                 for w in s.watchlist {
                     if !w.shopify_product_id.is_empty() && !ids.contains(w.shopify_product_id) {
                         ids.push(w.shopify_product_id.clone())
+                    } else if !w.slug.is_empty() {
+                        need_picks = true
                     }
                 }
-                if !ids.is_empty() {
+                let has_ids = !ids.is_empty()
+                if has_ids {
                     fx.push(AppEffect.CheckWatchlist { ids, country: s.country.clone() })
-                } else {
+                }
+                if need_picks || !has_ids {
                     s.loading_picks = true
                     fx.push(AppEffect.FetchPicks { country: s.country.clone() })
                 }
                 if s.account.signed_in {
                     s.loading_orders = true
-                    fx.push(AppEffect.FetchShopOrders { query: "", activity: "active" })
+                    fx.push(AppEffect.FetchShopOrders { query: s.orders_query.clone(), activity: s.orders_activity.clone() })
                 }
             }
         }
@@ -1235,7 +1247,9 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
             }
         }
         .SelectPaymentInstrument { index } => {
-            if !s.checkout_submitting { s.selected_instrument_idx = index }
+            if !s.checkout_submitting && s.checkout is .Some(co) && index < co.instruments.len() {
+                s.selected_instrument_idx = index
+            }
         }
         .ConfirmCompleteCheckout => {
             // Strict single-shot guard: never double-submit complete_checkout.
@@ -1287,6 +1301,9 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         }
         .LogoutShop => {
             s.loading_account = true
+            s.account_job = 0u64
+            s.orders_job = 0u64
+            s.loading_orders = false
             fx.push(AppEffect.LogoutShop)
         }
         .SetOrdersQuery { text } => {

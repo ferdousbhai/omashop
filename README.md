@@ -6,12 +6,12 @@ Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan 
 
 ## Features
 
-- **Visual Curated Gallery (`Ctrl+1`)**: A photo grid as wide as the window, opening instantaneously from local cache (`~/.cache/omashop/`, strictly respecting Shopify's <=480s price/availability TTL) across every third-party tested, 100% animal-free pick. Open one for a large photo with its verdict, live price, evidence and specs.
+- **Visual Curated Gallery (`Ctrl+1`)**: A photo grid as wide as the window, opening instantaneously from local cache (`~/.cache/omashop/`) across every third-party tested, 100% animal-free pick. Open one for a large photo with its verdict, live price, evidence and specs.
 - **Curated Stacks (`Ctrl+2`)**: Multi-item setups with live totals and savings vs overpriced equivalents. Open one to see every pick in it.
 - **Search All Shopify + Visual Search (`Ctrl+3`, `Ctrl+I`, `Ctrl+Shift+S`)**: Searches millions of Shopify merchants live via `upgraded.living/api/v1/search` with structured filters (max price, country/currency, Animal-Free toggle, sort, pagination), multi-modal `Find Similar`, **clipboard image paste (`Ctrl+I` / `Ctrl+Shift+V`)**, **region screen snip (`Ctrl+Shift+S`, `slurp`+`grim` on Wayland / `screencapture` on macOS)** encoded in pure Blood (`pkg/image`), and live size/option switching via `shop catalog get`.
 - **Local Watchlist & Delivery Alerts (`Ctrl+D`, `Ctrl+L`)**: Bookmark any curated or global product (`~/.local/share/omashop/watchlist.json`) to track price drops, target prices, restocks, and Shop order shipment transitions (`Confirmed -> Shipped -> Delivered`), with native desktop notifications (`notify-send` / macOS Notification Center) and an opt-in 15-minute background timer (`omashop alerts enable`).
-- **Native Shop Checkout & Orders (`Ctrl+4`, `Ctrl+B`)**: Integrates Shopify's official `@shopify/shop` CLI (`shop`) for in-app device sign-in, live order tracking, per-merchant bags, and single-shot native checkout confirmation — with verbatim browser checkout always one click away.
-- **Audited TLS Only**: All HTTPS traffic runs through the OS's audited `libcurl` via a minimal C23 FFI shim (never Blood's unaudited pre-alpha `pkg/tls`).
+- **Native Shop Checkout & Orders (`Ctrl+4`, `Ctrl+B`)**: Integrates Shopify's official `@shopify/shop` CLI (`shop`) for in-app device sign-in, live order tracking, per-merchant bags, and single-shot native checkout confirmation, with verbatim browser checkout always one click away.
+- **System TLS**: All HTTPS traffic runs through the OS's `libcurl` via a minimal C23 FFI shim.
 - **Agent-Drivable CLI**: `omashop picks --json`, `omashop search [query] [--image <path|clipboard>] --json`, `omashop stacks --json`, `omashop watch ...`, `omashop alerts check --notify`, `omashop orders --json`, `omashop account --json`, and `omashop skill install`.
 
 ## Keyboard Shortcuts

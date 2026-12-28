@@ -55,6 +55,9 @@ test "format_money and extract_host and url_encode and image_url work cleanly" {
     assert omashop.model.format_money(5800u64, "JPY") == "JPY 5800"
     assert omashop.model.display_money(48000u64, "KRW") == "KRW 48,000"
     assert omashop.model.display_money(365000u64, "HUF") == "HUF 3,650"
+    // Dinars have thousandths.
+    assert omashop.model.format_money(26000u64, "JOD") == "JOD 26"
+    assert omashop.model.display_money(1234500u64, "KWD") == "KWD 1,234.50"
     assert omashop.model.extract_host("https://store.example.com/cart/1:1?shcgid=1") == "store.example.com"
     assert omashop.model.url_encode("rain jacket & coat") == "rain%20jacket%20%26%20coat"
     assert omashop.model.image_url("https://cdn.shopify.com/s/files/1/a.jpg", 400u64) == "https://cdn.shopify.com/s/files/1/a.jpg?width=400"

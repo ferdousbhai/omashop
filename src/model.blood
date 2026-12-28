@@ -202,7 +202,7 @@ pub fn CheckoutSession.differs(co: CheckoutSession, asked: Vec<CheckoutLine>) ->
 
 /// As `format_money`, with a comma between thousands: for the window, not for output that scripts read.
 pub fn display_money(cents: u64, currency: str) -> str {
-    let units = if has_no_cents(currency) { cents } else { cents / 100u64 }
+    let units = cents / minor_units(currency)
     if units < 1000u64 { return format_money(cents, currency) }
     let plain = "${units}"
     format_money(cents, currency).replace(plain, "${plain[0u64..plain.len() - 3u64]},${plain[plain.len() - 3u64..]}")
@@ -210,9 +210,10 @@ pub fn display_money(cents: u64, currency: str) -> str {
 
 /// Formats an amount in the currency's smallest unit (cents, or whole yen) as a compact price.
 pub fn format_money(cents: u64, currency: str) -> str {
-    if has_no_cents(currency) { return "${currency} ${cents}" }
-    let whole = cents / 100u64
-    let frac = cents % 100u64
+    let per = minor_units(currency)
+    let whole = cents / per
+    // A thousandth is dropped: no shop prices by it.
+    let frac = if per == 1u64 { 0u64 } else { cents % per / (per / 100u64) }
     let sym = if currency == "USD" || currency.is_empty() {
         "$"
     } else if currency == "EUR" {
@@ -948,9 +949,11 @@ pub fn parse_shop_checkout_json(bytes: [u8], shop_domain: str, merchant_name: st
     }
 }
 
-/// Currencies whose smallest unit is the whole one, so their amounts are not in hundredths.
-priv fn has_no_cents(currency: str) -> bool {
-    "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split(" ").contains(currency)
+/// How many of the currency's smallest unit make a whole one: 100 cents, but 1 yen and 1000 fils.
+priv fn minor_units(currency: str) -> u64 {
+    if "BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX VND VUV XAF XOF XPF".split(" ").contains(currency) { 1u64 }
+    else if "BHD IQD JOD KWD LYD OMR TND".split(" ").contains(currency) { 1000u64 }
+    else { 100u64 }
 }
 
 /// Bookmarked product tracked locally for price drops and restocks (never stores a catalog DB).

@@ -12,8 +12,8 @@ description: Curated 100% animal-free picks from upgraded.living, live Shopify G
 | Curated picks (default 15) | `omashop picks [--category C] [--grade A\|B\|C] [--q Q] [--country US] [--limit N] [--json]` |
 | Curated stacks (default 15) | `omashop stacks [--country US] [--limit N] [--json]` |
 | Global search (default 10) | `omashop search [query] [--image PATH\|clipboard] [--max-price CENTS] [--country US] [--currency CODE] [--limit N] [--all] [--json]` |
-| Watchlist (read / mutate) | `omashop watch list [--limit N] [--json]` / `add <slug\|gid> [--target CENTS] [--country US]` / `rm <key>` |
-| Alerts (read / check) | `omashop alerts status [--json]` / `check [--notify] [--country US] [--limit N] [--json]` |
+| Watchlist (read / mutate) | `omashop watch [--limit N] [--json]` / `add <slug\|gid> [--target CENTS] [--country US]` / `rm <key>` |
+| Alerts (read / check) | `omashop alerts [--json]` / `check [--notify] [--country US] [--limit N] [--json]` |
 | Alert timer (mutate) | `omashop alerts enable` / `disable` |
 | Orders & account | `omashop orders [--activity active\|past\|all] [--limit N] [--json]` / `omashop account [--json]` |
 | GUI / skill | `omashop open [slug]` / `omashop skill install` |

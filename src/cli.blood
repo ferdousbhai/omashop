@@ -30,8 +30,8 @@ description: Curated 100% animal-free picks from upgraded.living, live Shopify G
 | Curated picks (default 15) | `omashop picks [--category C] [--grade A\\|B\\|C] [--q Q] [--country US] [--limit N] [--json]` |
 | Curated stacks (default 15) | `omashop stacks [--country US] [--limit N] [--json]` |
 | Global search (default 10) | `omashop search [query] [--image PATH\\|clipboard] [--max-price CENTS] [--country US] [--currency CODE] [--limit N] [--all] [--json]` |
-| Watchlist (read / mutate) | `omashop watch list [--limit N] [--json]` / `add <slug\\|gid> [--target CENTS] [--country US]` / `rm <key>` |
-| Alerts (read / check) | `omashop alerts status [--json]` / `check [--notify] [--country US] [--limit N] [--json]` |
+| Watchlist (read / mutate) | `omashop watch [--limit N] [--json]` / `add <slug\\|gid> [--target CENTS] [--country US]` / `rm <key>` |
+| Alerts (read / check) | `omashop alerts [--json]` / `check [--notify] [--country US] [--limit N] [--json]` |
 | Alert timer (mutate) | `omashop alerts enable` / `disable` |
 | Orders & account | `omashop orders [--activity active\\|past\\|all] [--limit N] [--json]` / `omashop account [--json]` |
 | GUI / skill | `omashop open [slug]` / `omashop skill install` |
@@ -183,13 +183,19 @@ pub fn unknown_command_message(cmd: str) -> str {
         return "omashop: unknown command '${cmd}'. Try: omashop stacks --limit 15"
     }
     if lo == "watchlist" || lo == "bookmarks" || lo == "saved" {
-        return "omashop: unknown command '${cmd}'. Try: omashop watch list"
+        return "omashop: unknown command '${cmd}'. Try: omashop watch"
     }
     if lo == "order" || lo == "deliveries" || lo == "shipments" || lo == "tracking" {
         return "omashop: unknown command '${cmd}'. Try: omashop orders --limit 15"
     }
     if lo == "alert" || lo == "notify" || lo == "notifications" {
-        return "omashop: unknown command '${cmd}'. Try: omashop alerts status"
+        return "omashop: unknown command '${cmd}'. Try: omashop alerts"
+    }
+    if lo == "version" {
+        return "omashop: unknown command '${cmd}'. Try: omashop --version"
+    }
+    if lo == "help" {
+        return "omashop: unknown command '${cmd}'. Try: omashop --help"
     }
     if lo == "login" || lo == "auth" || lo == "status" || lo == "whoami" || lo == "profile" {
         return "omashop: unknown command '${cmd}'. Try: omashop account"
@@ -203,6 +209,18 @@ pub fn unknown_command_message(cmd: str) -> str {
     "omashop: unknown command '${cmd}'. Valid: open, picks, stacks, search, watch, alerts, orders, account, skill. Try: omashop --help"
 }
 
+pub fn unknown_watch_subcommand_message(sub: str) -> str {
+    let lo = omashop.model.to_lower_ascii(sub)
+    if lo == "remove" {
+        return "omashop watch: unknown subcommand '${sub}'. Nothing was changed. Try: omashop watch rm <key>"
+    }
+    "omashop watch: unknown subcommand '${sub}'. Nothing was changed. Try: omashop watch"
+}
+
+pub fn unknown_alerts_subcommand_message(sub: str) -> str {
+    "omashop alerts: unknown subcommand '${sub}'. Nothing was changed. Try: omashop alerts"
+}
+
 pub fn subcommand_help(cmd: str) -> str {
     if cmd == "picks" {
         return "Usage: omashop picks [--category C] [--grade A|B|C] [--q Q] [--country US] [--limit N] [--json]\nDefault --limit: ${DEFAULT_PICKS_LIMIT} (max ${MAX_PICKS_LIMIT}).\n"
@@ -214,10 +232,10 @@ pub fn subcommand_help(cmd: str) -> str {
         return "Usage: omashop search [query] [--image PATH|clipboard] [--max-price CENTS] [--country US] [--currency CODE] [--limit N] [--all] [--json]\nDefault --limit: ${DEFAULT_SEARCH_LIMIT} (max ${MAX_SEARCH_LIMIT}). Animal-free filter is on unless --all is passed.\n"
     }
     if cmd == "watch" {
-        return "Usage:\n  omashop watch list [--limit N] [--json]\n  omashop watch add <slug|gid://shopify/...> [--target CENTS] [--country US]\n  omashop watch rm <key|slug>\nDefault --limit: ${DEFAULT_WATCH_LIMIT} (max ${MAX_WATCH_LIMIT}).\n"
+        return "Usage:\n  omashop watch [--limit N] [--json]\n  omashop watch add <slug|gid://shopify/...> [--target CENTS] [--country US]\n  omashop watch rm <key|slug>\nDefault --limit: ${DEFAULT_WATCH_LIMIT} (max ${MAX_WATCH_LIMIT}).\n"
     }
     if cmd == "alerts" {
-        return "Usage:\n  omashop alerts status [--json]\n  omashop alerts check [--notify] [--country US] [--limit N] [--json]\n  omashop alerts enable | disable\nDefault --limit: ${DEFAULT_ALERTS_LIMIT} (max ${MAX_ALERTS_LIMIT}).\n"
+        return "Usage:\n  omashop alerts [--json]\n  omashop alerts check [--notify] [--country US] [--limit N] [--json]\n  omashop alerts enable | disable\nDefault --limit: ${DEFAULT_ALERTS_LIMIT} (max ${MAX_ALERTS_LIMIT}).\n"
     }
     if cmd == "orders" {
         return "Usage: omashop orders [--activity active|past|all] [--limit N] [--json]\nDefault --limit: ${DEFAULT_ORDERS_LIMIT} (max ${MAX_ORDERS_LIMIT}).\n"
@@ -503,8 +521,8 @@ Usage:
   omashop picks [--category C] [--grade A|B|C] [--q Q] [--country US] [--limit N] [--json]
   omashop stacks [--country US] [--limit N] [--json]
   omashop search [query] [--image PATH|clipboard] [--max-price CENTS] [--country US] [--currency CODE] [--limit N] [--all] [--json]
-  omashop watch [list [--limit N] | add <slug|gid> [--target CENTS] [--country US] | rm <key>] [--json]
-  omashop alerts [check [--notify] [--country US] [--limit N] [--json] | enable | disable | status [--json]]
+  omashop watch [--limit N] [--json] | add <slug|gid> [--target CENTS] [--country US] | rm <key>
+  omashop alerts [--json] | check [--notify] [--country US] [--limit N] [--json] | enable | disable
   omashop orders [--activity active|past|all] [--limit N] [--json]
   omashop account [--json]
   omashop skill [install]                 Print or install agent skill (~/.agents/skills/omashop/SKILL.md)
@@ -523,18 +541,11 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
     let api_base = std.sys.Env.var("OMASHOP_API_BASE") ?? omashop.state.DEFAULT_API_BASE
     let json_mode = has_flag(args, "--json")
 
-    if cmd == "--help" || cmd == "-h" || cmd == "help" {
-        if args.len() >= 2u64 {
-            let sub_h = subcommand_help(args[1u64])
-            if !sub_h.is_empty() {
-                print_out(sub_h)
-                return 0u8
-            }
-        }
+    if cmd == "--help" || cmd == "-h" {
         print_help()
         return 0u8
     }
-    if cmd == "--version" || cmd == "-V" || cmd == "version" {
+    if cmd == "--version" || cmd == "-V" {
         print_out("omashop ${VERSION}\n")
         return 0u8
     }
@@ -795,18 +806,16 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out(subcommand_help("watch"))
             return 0u8
         }
-        let sub = if args.len() >= 2u64 && !args[1u64].starts_with("-") { args[1u64] } else { "list" }
-        let flag_start = if args.len() >= 2u64 && !args[1u64].starts_with("-") { 2u64 } else { 1u64 }
-        let items = omashop.alerts.load_watchlist()
-        if sub == "list" {
-            if validate_flags("omashop watch list", args, flag_start, ["--limit"], ["--json"], false, "omashop watch list --limit 20") is .Err(msg) {
+        if args.len() == 1u64 || args[1u64].starts_with("-") {
+            if validate_flags("omashop watch", args, 1u64, ["--limit"], ["--json"], false, "omashop watch --limit 20") is .Err(msg) {
                 std.sys.Stdio.eprintln(msg)
                 return 1u8
             }
-            let limit = match parse_limit_flag("omashop watch list", args, DEFAULT_WATCH_LIMIT, MAX_WATCH_LIMIT, "omashop watch list --limit 20") {
+            let limit = match parse_limit_flag("omashop watch", args, DEFAULT_WATCH_LIMIT, MAX_WATCH_LIMIT, "omashop watch --limit 20") {
                 .Ok(n) => n
                 .Err(msg) => { std.sys.Stdio.eprintln(msg); return 1u8 }
             }
+            let items = omashop.alerts.load_watchlist()
             if json_mode {
                 let capped: Vec<omashop.model.WatchItem> = []
                 let shown = if items.len() > limit { limit } else { items.len() }
@@ -817,15 +826,17 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out(format_watchlist_text(items, limit))
             return 0u8
         }
-        if sub == "rm" || sub == "remove" {
+        let sub = args[1u64]
+        if sub == "rm" {
             if args.len() < 3u64 || args[2u64].starts_with("-") {
-                std.sys.Stdio.eprintln("omashop watch rm: missing item key or slug. Nothing was changed. Try: omashop watch list")
+                std.sys.Stdio.eprintln("omashop watch rm: missing item key or slug. Nothing was changed. Try: omashop watch")
                 return 1u8
             }
             if validate_flags("omashop watch rm", args, 3u64, [], [], false, "omashop watch rm <key>") is .Err(msg) {
                 std.sys.Stdio.eprintln(msg)
                 return 1u8
             }
+            let items = omashop.alerts.load_watchlist()
             let target_k = args[2u64]
             let kept: Vec<omashop.model.WatchItem> = []
             let removed = false
@@ -841,7 +852,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 print_out("Removed ${target_k} from watchlist (${kept.len()} remaining). Undo: omashop watch add ${target_k}\n")
                 return 0u8
             }
-            std.sys.Stdio.eprintln("omashop watch rm: '${target_k}' not found in watchlist. Nothing was changed. Try: omashop watch list")
+            std.sys.Stdio.eprintln("omashop watch rm: '${target_k}' not found in watchlist. Nothing was changed. Try: omashop watch")
             return 1u8
         }
         if sub == "add" {
@@ -871,7 +882,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             if ident.starts_with("gid://shopify/") {
                 let body = "{\"country\":${omashop.model.json_quote(country)},\"ids\":[${omashop.model.json_quote(ident)}]}"
                 let resp = omashop.net.post_json_sync("${api_base}/api/v1/lookup", body, 15000u64) catch { e => {
-                    std.sys.Stdio.eprintln("omashop watch add: ${e.message}. Nothing was changed. Try: omashop watch list")
+                    std.sys.Stdio.eprintln("omashop watch add: ${e.message}. Nothing was changed. Try: omashop watch")
                     return 1u8
                 } }
                 let offers = if resp.status == 200i64 { omashop.model.parse_lookup_json(resp.body) } else { [] }
@@ -934,6 +945,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 std.sys.Stdio.eprintln("omashop watch add: could not resolve '${ident}'. Nothing was changed. Try: omashop picks --limit 15")
                 return 1u8
             }
+            let items = omashop.alerts.load_watchlist()
             let updated: Vec<omashop.model.WatchItem> = []
             for w in items {
                 if w.key != new_item.key { updated.push(w.clone()) }
@@ -951,7 +963,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out("Watching ${nm} (${pr}) — ${updated.len()} item(s) total. Undo: omashop watch rm ${key_added}\n")
             return 0u8
         }
-        std.sys.Stdio.eprintln("omashop watch: unknown subcommand '${sub}'. Nothing was changed. Try: omashop watch list")
+        std.sys.Stdio.eprintln(unknown_watch_subcommand_message(sub))
         return 1u8
     }
     if cmd == "alerts" {
@@ -959,30 +971,13 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out(subcommand_help("alerts"))
             return 0u8
         }
-        let sub = if args.len() >= 2u64 && !args[1u64].starts_with("-") { args[1u64] } else { "check" }
-        let flag_start = if args.len() >= 2u64 && !args[1u64].starts_with("-") { 2u64 } else { 1u64 }
-        if sub == "enable" {
-            if validate_flags("omashop alerts enable", args, flag_start, [], [], false, "omashop alerts enable") is .Err(msg) {
-                std.sys.Stdio.eprintln(msg)
-                return 1u8
+        if args.len() == 1u64 || args[1u64].starts_with("-") {
+            let try_cmd = if has_flag(args, "--notify") || has_flag(args, "--country") || has_flag(args, "--limit") {
+                "omashop alerts check"
+            } else {
+                "omashop alerts"
             }
-            match omashop.alerts.set_alerts_timer_enabled(true) {
-                .Ok(msg) => { print_out("${msg}. Undo: omashop alerts disable\n"); return 0u8 }
-                .Err(err) => { std.sys.Stdio.eprintln("omashop alerts enable: ${err}. Try: omashop alerts status"); return 1u8 }
-            }
-        }
-        if sub == "disable" {
-            if validate_flags("omashop alerts disable", args, flag_start, [], [], false, "omashop alerts disable") is .Err(msg) {
-                std.sys.Stdio.eprintln(msg)
-                return 1u8
-            }
-            match omashop.alerts.set_alerts_timer_enabled(false) {
-                .Ok(msg) => { print_out("${msg}. Re-enable: omashop alerts enable\n"); return 0u8 }
-                .Err(err) => { std.sys.Stdio.eprintln("omashop alerts disable: ${err}. Try: omashop alerts status"); return 1u8 }
-            }
-        }
-        if sub == "status" {
-            if validate_flags("omashop alerts status", args, flag_start, [], ["--json"], false, "omashop alerts status") is .Err(msg) {
+            if validate_flags("omashop alerts", args, 1u64, [], ["--json"], false, try_cmd) is .Err(msg) {
                 std.sys.Stdio.eprintln(msg)
                 return 1u8
             }
@@ -996,8 +991,29 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out("15m background alert timer: ${if enabled { "ENABLED" } else { "DISABLED" }}\nWatched items: ${wl.len()}\nRecent alerts: ${hist.len()}\n")
             return 0u8
         }
+        let sub = args[1u64]
+        if sub == "enable" {
+            if validate_flags("omashop alerts enable", args, 2u64, [], [], false, "omashop alerts enable") is .Err(msg) {
+                std.sys.Stdio.eprintln(msg)
+                return 1u8
+            }
+            match omashop.alerts.set_alerts_timer_enabled(true) {
+                .Ok(msg) => { print_out("${msg}. Undo: omashop alerts disable\n"); return 0u8 }
+                .Err(err) => { std.sys.Stdio.eprintln("omashop alerts enable: ${err}. Try: omashop alerts"); return 1u8 }
+            }
+        }
+        if sub == "disable" {
+            if validate_flags("omashop alerts disable", args, 2u64, [], [], false, "omashop alerts disable") is .Err(msg) {
+                std.sys.Stdio.eprintln(msg)
+                return 1u8
+            }
+            match omashop.alerts.set_alerts_timer_enabled(false) {
+                .Ok(msg) => { print_out("${msg}. Re-enable: omashop alerts enable\n"); return 0u8 }
+                .Err(err) => { std.sys.Stdio.eprintln("omashop alerts disable: ${err}. Try: omashop alerts"); return 1u8 }
+            }
+        }
         if sub == "check" {
-            if validate_flags("omashop alerts check", args, flag_start, ["--country", "--limit"], ["--notify", "--json"], false, "omashop alerts check --limit 20") is .Err(msg) {
+            if validate_flags("omashop alerts check", args, 2u64, ["--country", "--limit"], ["--notify", "--json"], false, "omashop alerts check --limit 20") is .Err(msg) {
                 std.sys.Stdio.eprintln(msg)
                 return 1u8
             }
@@ -1078,7 +1094,7 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             print_out(format_alerts_text(new_events, items.len(), limit))
             return 0u8
         }
-        std.sys.Stdio.eprintln("omashop alerts: unknown subcommand '${sub}'. Nothing was changed. Try: omashop alerts status")
+        std.sys.Stdio.eprintln(unknown_alerts_subcommand_message(sub))
         return 1u8
     }
     if cmd == "account" {

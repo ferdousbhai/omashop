@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood/bin:$PATH"
+PIN="$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/workspace.blood")"
+if [ -n "$PIN" ] && [ -x "$HOME/.blood/toolchains/$PIN/blood" ]; then
+  export PATH="$HOME/.blood/toolchains/$PIN:$PATH"
+else
+  export PATH="$HOME/.blood/bin:$PATH"
+fi
 if [ "$(uname -s)" = "Linux" ]; then
   "$ROOT/bin/setup-wgpu"
 fi
 cd "$ROOT"
 mkdir -p build
-if [ ! -d .blood/pkgs ]; then
-  blood pkg fetch
-fi
+blood pkg fetch >/dev/null
 blood check omashop
 blood build omashop.main -o build/omashop

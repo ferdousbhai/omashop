@@ -9,5 +9,5 @@ Workspace {
         "vendor/ui-render_plan",
         "vendor/ui-tokens",
     ]
-    toolchain: "0.0.22"
+    toolchain: "0.0.26"
 }

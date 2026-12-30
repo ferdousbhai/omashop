@@ -2,7 +2,7 @@
 
 ![Omashop running on Omarchy with Vulkan](docs/screenshot.png)
 
-Native shopping app and CLI written in **pure Blood (`v0.0.22`)** with **Vulkan (`pkg/ui` + `wgpu-native`) on Linux/Omarchy** and **Metal + AppKit on macOS Apple Silicon**. Features a full-width photo gallery, live Omarchy themes and macOS dark & light, the vetted animal-free picks from [upgraded.living](https://upgraded.living), clipboard & screen-snip visual search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via Shopify's official `shop` CLI.
+Native shopping app and CLI written in **pure Blood (`v0.0.26`)** with **Vulkan (`pkg/ui` + `wgpu-native`) on Linux/Omarchy** and **Metal + AppKit on macOS Apple Silicon**. Features a full-width photo gallery, live Omarchy themes and macOS dark & light, the vetted animal-free picks from [upgraded.living](https://upgraded.living), clipboard & screen-snip visual search across Shopify Global Catalog, local price-drop/restock & Shop delivery alerts, and native Shop checkout/orders via Shopify's official `shop` CLI.
 
 ## Features
 
@@ -47,7 +47,7 @@ Pass `--with-skill` to also register `~/.agents/skills/omashop/SKILL.md`, or `--
 
 ## Build from source
 
-Requires Blood `v0.0.22`, Clang 19+ (or Xcode CLI tools on macOS), `libcurl`, and (on Linux) Wayland/HarfBuzz/FreeType dev libraries.
+Requires Blood `v0.0.26`, Clang 19+ (or Xcode CLI tools on macOS), `libcurl`, and (on Linux) Wayland/HarfBuzz/FreeType dev libraries.
 
 ```sh
 ./bin/test
@@ -57,6 +57,5 @@ Requires Blood `v0.0.22`, Clang 19+ (or Xcode CLI tools on macOS), `libcurl`, an
 
 ## Upstream Blood Contributions Tracked Here
 
-`vendor/ui/` carries two minimal Linux fixes pending upstream Blood releases:
-1. [`anomalyco/blood#229`](https://github.com/anomalyco/blood/issues/229) (`vendor/ui/linux/ui_linux.h`): use Clang `#pragma comment(lib, ...)` in `UI_LINUX_DEP_LIB` so external builds don't fail under `-fno-gnu-inline-asm`.
-2. [`anomalyco/blood#2324`](https://github.com/anomalyco/blood/issues/2324) (`vendor/ui/linux/wgpu_linux.c`): set `WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter` so Apple M1 Max Asahi Linux (`Borealis`/`Honeykrisp`, `conformanceVersion = 0.0.0.0`) exposes Vulkan adapters.
+`vendor/ui/` carries one minimal Linux fix pending upstream Blood releases (`anomalyco/blood#229` shipped in `v0.0.26`):
+1. [`anomalyco/blood#2324`](https://github.com/anomalyco/blood/issues/2324) (`vendor/ui/linux/wgpu_linux.c`): set `WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter` so Apple M1 Max Asahi Linux (`Borealis`/`Honeykrisp`, `conformanceVersion = 0.0.0.0`) exposes Vulkan adapters.

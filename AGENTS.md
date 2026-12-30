@@ -1,6 +1,6 @@
 # omashop: agent notes
 
-Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulkan (`pkg/ui` + `wgpu-native` v29), powered by the `upgraded.living` API and Shopify's official `@shopify/shop` CLI (`shop`).
+Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.26`)** + Vulkan (`pkg/ui` + `wgpu-native` v29), powered by the `upgraded.living` API and Shopify's official `@shopify/shop` CLI (`shop`).
 
 - Repo-local Blood language skill lives strictly in this repo at `.agents/skills/blood/SKILL.md` (symlinked at `.claude/skills/blood`) and nowhere else.
 - User-facing Omashop skill lives at `docs/skills/omashop/SKILL.md` (also embedded in `src/cli.blood` for `omashop skill install`).
@@ -31,9 +31,8 @@ Native Omarchy shopping app and CLI written in **pure Blood (`v0.0.22`)** + Vulk
    - Never auto-completes checkout or retries `complete_checkout`; requires explicit user confirmation of exact returned payment instrument JSON (`selected: true` only) and always surfaces `continue_url`.
 
 4. **Vendored `pkg/ui` Upstream Patches (`vendor/ui/`)**:
-   - `vendor/ui/linux/ui_linux.h`: applies the Clang `#pragma comment(lib, ...)` fix for open upstream Blood issue **#229** (`-fno-gnu-inline-asm` breaking `UI_LINUX_DEP_LIB` on external `.Blood` deps).
-   - `vendor/ui/linux/wgpu_linux.c`: sets `WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter` in `acquire_instance()` for open upstream Blood issue **#2324** so Apple M1 Max Asahi Linux (`Borealis` / `Honeykrisp`, `conformanceVersion = 0.0.0.0`) exposes Vulkan adapters.
-   - Drop `vendor/ui*` and switch back to `source: .Blood` once upstream Blood ships fixes for #229, #2324, and #180.
+   - `vendor/ui/linux/wgpu_linux.c`: sets `WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter` in `acquire_instance()` for open upstream Blood issue **#2324** so Apple M1 Max Asahi Linux (`Borealis` / `Honeykrisp`, `conformanceVersion = 0.0.0.0`) exposes Vulkan adapters (`#229` is fixed in Blood `v0.0.26`).
+   - Drop `vendor/ui*` and switch back to `source: .Blood` once upstream Blood ships fixes for #2324 and #180.
 
 ## Commands
 

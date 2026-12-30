@@ -321,7 +321,10 @@ pub fn AppState.recompute_filtered(mut s: AppState) {
                 omashop.model.contains_ci(p.category_label, q)
             if !hit { continue }
             if omashop.model.has_word_ci(p.name, q) { named.push(i); continue }
-            if ([p.brand, p.slot, p.verdict, p.category_label].any { t => omashop.model.has_word_ci(t, q) }) { worded.push(i); continue }
+            if omashop.model.has_word_ci(p.brand, q) ||
+                omashop.model.has_word_ci(p.slot, q) ||
+                omashop.model.has_word_ci(p.verdict, q) ||
+                omashop.model.has_word_ci(p.category_label, q) { worded.push(i); continue }
         }
         out.push(i)
     }

@@ -52,9 +52,9 @@ jobs:
             libfontconfig-dev \
             unzip
 
-      - name: Install Blood v0.0.22 (SHA-256 verified)
+      - name: Install Blood v0.0.26 (SHA-256 verified)
         run: |
-          ver=0.0.22
+          ver=0.0.26
           archive="blood-${ver}-${{ matrix.blood_host }}.tar.gz"
           base="https://github.com/anomalyco/blood/releases/download/v${ver}"
           tmp=$(mktemp -d)

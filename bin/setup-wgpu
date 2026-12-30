@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VER="${WGPU_NATIVE_VERSION:-v29.0.0.0}"
+VER="${WGPU_NATIVE_VERSION:-v29.0.1.1}"
 ARCH="$(uname -m)"
 case "$ARCH" in
   aarch64|arm64) ASSET="wgpu-linux-aarch64-release.zip" ;;

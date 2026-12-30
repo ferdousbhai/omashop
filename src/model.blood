@@ -580,7 +580,7 @@ pub fn parse_search_json(bytes: [u8]) -> SearchResult {
                 list_price_cents: item.u64_or("listPriceCents", 0u64) catch { _ => 0u64 }
                 currency: item.str_or("currency", "USD") catch { _ => "USD" }
                 available: item.bool_or("available", true) catch { _ => true }
-                merchant_name: item.str_or("merchantName", merchant_domain) catch { _ => merchant_domain }
+                merchant_name: item.str_or("merchantName", merchant_domain) catch { _ => merchant_domain.clone() }
                 merchant_domain
                 product_url
                 checkout_url

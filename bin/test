@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$HOME/.blood/bin:$PATH"
-cd "$ROOT"
-if [ ! -d .blood/pkgs ]; then
-  blood pkg fetch
+PIN="$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/workspace.blood")"
+if [ -n "$PIN" ] && [ -x "$HOME/.blood/toolchains/$PIN/blood" ]; then
+  export PATH="$HOME/.blood/toolchains/$PIN:$PATH"
+else
+  export PATH="$HOME/.blood/bin:$PATH"
 fi
-# Tests read and write the cache and the watchlist: give them empty ones. Blood keeps its packages there too.
+cd "$ROOT"
+blood pkg fetch >/dev/null
+# Tests read and write the cache and the watchlist: give them empty ones, while Blood keeps its own cache.
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}"
 scratch="$(mktemp -d)"
-mkdir -p "$scratch/cache" "${XDG_CACHE_HOME:-$HOME/.cache}/blood"
-ln -s "${XDG_CACHE_HOME:-$HOME/.cache}/blood" "$scratch/cache/blood"
+mkdir -p "$scratch/cache" "$BLOOD_CACHE_DIR"
 trap 'rm -rf "$scratch"' EXIT
 export XDG_CACHE_HOME="$scratch/cache" XDG_DATA_HOME="$scratch/data" XDG_STATE_HOME="$scratch/state"
 # A filter such as `-k name` may match in one suite only, so a suite without a match is not a failure.

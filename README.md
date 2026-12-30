@@ -59,3 +59,13 @@ Requires Blood `v0.0.26`, Clang 19+ (or Xcode CLI tools on macOS), `libcurl`, an
 
 `vendor/ui/` carries one minimal Linux fix pending upstream Blood releases (`anomalyco/blood#229` shipped in `v0.0.26`):
 1. [`anomalyco/blood#2324`](https://github.com/anomalyco/blood/issues/2324) (`vendor/ui/linux/wgpu_linux.c`): set `WGPUInstanceFlag_AllowUnderlyingNoncompliantAdapter` so Apple M1 Max Asahi Linux (`Borealis`/`Honeykrisp`, `conformanceVersion = 0.0.0.0`) exposes Vulkan adapters.
+
+## More Omarchy & macOS apps
+
+All native Omarchy and macOS apps live at [ferdousbhai.com](https://ferdousbhai.com):
+
+- [Ghost](https://ferdousbhai.com/ghost) ([GitHub](https://github.com/ferdousbhai/ghost)): local-first personal AI assistant for Omarchy, Linux, and Apple Silicon macOS over your mail, chats, calendar, notes, photos, and files, running on local models or your existing AI subscriptions.
+- [For you](https://ferdousbhai.com/for-you) ([GitHub](https://github.com/ferdousbhai/for-you)): local AI chief of staff for Omarchy, Linux, and Apple Silicon macOS across mail, chats, calendar, and GitHub; mutes the noise, queues 1-click actions with undo, and wakes your coding agents when real events hit.
+- [Omacloud](https://omacloud.computer/) ([GitHub](https://github.com/ferdousbhai/omacloud)): encrypted iCloud alternative, backup, sync, and machine migration for Omarchy files, dotfiles, settings, and keys.
+- [Cloudmail](https://ferdousbhai.com/cloudmail) ([GitHub](https://github.com/ferdousbhai/cloudmail)): private custom-domain email with a Screener, native Linux and macOS apps, web PWA, remote MCP, and CLI on Cloudflare.
+- [Algorave](https://ferdousbhai.com/algorave) ([GitHub](https://github.com/ferdousbhai/algorave)): native live-coding music studio with Strudel Web Audio, a time-aware AI DJ, and agent CLI for Omarchy and macOS.

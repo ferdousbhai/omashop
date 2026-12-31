@@ -521,3 +521,12 @@ test "a pick without a live offer never reports a restock" {
     let live = omashop.model.parse_picks_json(std.bytes.of_str("{\"picks\":[{\"slug\":\"p\",\"priceCents\":100,\"available\":true,\"priceSource\":\"shopify-live\"}]}"))
     assert omashop.alerts.diff_watchlist(mut items, live, [], 1u64).len() == 1u64
 }
+
+test "a reference price stands in for a live one only where there is no live one" {
+    let picks = omashop.model.parse_picks_json(std.bytes.of_str("{\"picks\":[{\"slug\":\"p\",\"priceCents\":5000,\"priceSource\":\"reference\"}]}"))
+    let raw = "{\"items\":[{\"key\":\"p\",\"slug\":\"p\",\"shopifyProductId\":\"gid://shopify/p/1\",\"name\":\"P\",\"lastPriceCents\":10000,\"lastAvailable\":true}]}"
+    let .Ok(shopify) = omashop.alerts.parse_watchlist_json(std.bytes.of_str(raw)) else { assert false; return }
+    assert omashop.alerts.diff_watchlist(mut shopify, picks, [], 1u64).is_empty() && shopify[0u64].last_price_cents == 10000u64
+    let .Ok(partner) = omashop.alerts.parse_watchlist_json(std.bytes.of_str(raw.replace("gid://shopify/p/1", ""))) else { assert false; return }
+    assert omashop.alerts.diff_watchlist(mut partner, picks, [], 1u64).len() == 1u64
+}

@@ -427,7 +427,8 @@ pub fn diff_watchlist(
 
         if !items[i].slug.is_empty() {
             for p in picks {
-                if p.slug == items[i].slug {
+                // A Shopify pick without its live offer shows a reference price: no news.
+                if p.slug == items[i].slug && (p.has_live_price || items[i].shopify_product_id.is_empty()) {
                     live_found = true
                     live_price = p.price_cents
                     if !p.currency.is_empty() { live_cur = p.currency.clone() }

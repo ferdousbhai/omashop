@@ -167,9 +167,9 @@ jobs:
 
           New in this release:
 
-          - A payment the shop did not confirm is looked up again before Omashop says so. It is never sent twice.
-          - Prices in yen, won and other currencies without cents are no longer shown 100 times too low.
-          - Searching picks puts whole words first: "pan" finds fry pans before panels.
+          - Prices in currencies with thousandths (BHD, IQD, JOD, KWD, LYD, OMR, TND) are formatted accurately.
+          - Tightened CLI command surface: dropped duplicate and hidden aliases (`watch list`, `watch remove`, `alerts status`, `version`, `help`) with runnable `Try:` hints.
+          - Upgraded Blood toolchain to v0.0.26, `wgpu-native` to v29.0.1.1, and Arch package dependencies (`libgcc`).
 
           New in 0.3:
 

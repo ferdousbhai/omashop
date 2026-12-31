@@ -1,6 +1,6 @@
 namespace omashop.cli
 
-pub const VERSION: str = "0.3.4"
+pub const VERSION: str = "0.3.5"
 
 pub const DEFAULT_PICKS_LIMIT: u64 = 15u64
 pub const MAX_PICKS_LIMIT: u64 = 100u64

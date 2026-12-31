@@ -12,7 +12,7 @@
 set -euo pipefail
 
 REPO="ferdousbhai/omashop"
-RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.3.4}"
+RELEASE_TAG="${OMASHOP_RELEASE_TAG:-v0.3.5}"
 BASE_URL="${OMASHOP_RELEASES:-https://github.com/$REPO/releases/download/$RELEASE_TAG}"
 UPDATES_URL="https://github.com/$REPO/releases/latest/download"
 SIGNING_KEY_FINGERPRINT=52130299581DAD685226900CA89CA1A6A1E74251

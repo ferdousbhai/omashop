@@ -167,9 +167,9 @@ jobs:
 
           New in this release:
 
-          - Prices in currencies with thousandths (BHD, IQD, JOD, KWD, LYD, OMR, TND) are formatted accurately.
-          - Tightened CLI command surface: dropped duplicate and hidden aliases (`watch list`, `watch remove`, `alerts status`, `version`, `help`) with runnable `Try:` hints.
-          - Upgraded Blood toolchain to v0.0.26, `wgpu-native` to v29.0.1.1, and Arch package dependencies (`libgcc`).
+          - Price-drop alerts compare live prices only. A shop's reference price is never reported as a drop.
+          - A pick without a live offer no longer counts as back in stock, and `omashop alerts check` covers every watched item and exits 1 when prices could not be checked.
+          - A watchlist, order or alert file that cannot be read is an error and is never written over. A failed orders request no longer reads as "No orders".
 
           New in 0.3:
 

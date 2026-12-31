@@ -495,9 +495,9 @@ pub fn format_orders_text(orders: Vec<omashop.model.ShopOrder>, limit: u64) -> s
     b.to_str() catch { _ => "" }
 }
 
-pub fn format_alerts_text(events: Vec<omashop.model.AlertEvent>, watched_count: u64, limit: u64) -> str {
+pub fn format_alerts_text(events: Vec<omashop.model.AlertEvent>, watched_count: u64, orders_checked: bool, limit: u64) -> str {
     if events.is_empty() {
-        return "No new alerts (0) — checked ${watched_count} watched item(s) and active Shop orders.\n"
+        return "No new alerts (0) — checked ${watched_count} watched item(s)${if orders_checked { " and active Shop orders" } else { "" }}.\n"
     }
     let b = std.bytes.Bytes.new()
     let total = events.len()
@@ -780,13 +780,6 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 std.sys.Stdio.eprintln("omashop search: ${e.message}. Check internet connectivity. Try: omashop search \"<query>\" --limit 10")
                 return 1u8
             } }
-            if r.status == 404i64 {
-                let fb = "${api_base}/api/v1/compare?q=${omashop.model.url_encode(q)}&country=${omashop.model.url_encode(country)}&limit=${limit}"
-                r = omashop.net.get_sync(fb, 15000u64) catch { e => {
-                    std.sys.Stdio.eprintln("omashop search: ${e.message}. Check internet connectivity. Try: omashop search \"<query>\" --limit 10")
-                    return 1u8
-                } }
-            }
             r
         }
         if resp.status != 200i64 {
@@ -815,7 +808,10 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 .Ok(n) => n
                 .Err(msg) => { std.sys.Stdio.eprintln(msg); return 1u8 }
             }
-            let items = omashop.alerts.load_watchlist()
+            let items = match omashop.alerts.load_watchlist() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop watch: ${msg}"); return 1u8 }
+            }
             if json_mode {
                 let capped: Vec<omashop.model.WatchItem> = []
                 let shown = if items.len() > limit { limit } else { items.len() }
@@ -836,7 +832,10 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 std.sys.Stdio.eprintln(msg)
                 return 1u8
             }
-            let items = omashop.alerts.load_watchlist()
+            let items = match omashop.alerts.load_watchlist() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop watch rm: ${msg}"); return 1u8 }
+            }
             let target_k = args[2u64]
             let kept: Vec<omashop.model.WatchItem> = []
             let removed = false
@@ -848,7 +847,10 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 }
             }
             if removed {
-                omashop.alerts.save_watchlist(kept)
+                if omashop.alerts.save_watchlist(kept) is .Err(msg) {
+                    std.sys.Stdio.eprintln("omashop watch rm: ${msg}. Nothing was changed")
+                    return 1u8
+                }
                 print_out("Removed ${target_k} from watchlist (${kept.len()} remaining). Undo: omashop watch add ${target_k}\n")
                 return 0u8
             }
@@ -945,7 +947,10 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 std.sys.Stdio.eprintln("omashop watch add: could not resolve '${ident}'. Nothing was changed. Try: omashop picks --limit 15")
                 return 1u8
             }
-            let items = omashop.alerts.load_watchlist()
+            let items = match omashop.alerts.load_watchlist() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop watch add: ${msg}"); return 1u8 }
+            }
             let updated: Vec<omashop.model.WatchItem> = []
             for w in items {
                 if w.key != new_item.key { updated.push(w.clone()) }
@@ -955,7 +960,10 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             let pr = omashop.model.format_money(new_item.last_price_cents, new_item.currency)
             let added_json = if json_mode { omashop.alerts.serialize_watchlist_json([new_item.clone()]) } else { "" }
             updated.push(move new_item)
-            omashop.alerts.save_watchlist(updated)
+            if omashop.alerts.save_watchlist(updated) is .Err(msg) {
+                std.sys.Stdio.eprintln("omashop watch add: ${msg}. Nothing was changed")
+                return 1u8
+            }
             if json_mode {
                 print_out(added_json)
                 return 0u8
@@ -982,8 +990,14 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 return 1u8
             }
             let enabled = omashop.alerts.is_alerts_timer_enabled()
-            let wl = omashop.alerts.load_watchlist()
-            let hist = omashop.alerts.load_alerts()
+            let wl = match omashop.alerts.load_watchlist() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop alerts: ${msg}"); return 1u8 }
+            }
+            let hist = match omashop.alerts.load_alerts() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop alerts: ${msg}"); return 1u8 }
+            }
             if json_mode {
                 print_out("{\"timerEnabled\":${if enabled { "true" } else { "false" }},\"watchedCount\":${wl.len()},\"recentAlerts\":${hist.len()}}\n")
                 return 0u8
@@ -1024,8 +1038,20 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
             let notify = has_flag(args, "--notify")
             let country = flag_value(args, "--country") ?? "US"
             let now_s = omashop.net.now_unix_secs()
-            let items = omashop.alerts.load_watchlist()
+            let items = match omashop.alerts.load_watchlist() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop alerts check: ${msg}"); return 1u8 }
+            }
+            let snaps = match omashop.alerts.load_order_snapshots() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop alerts check: ${msg}"); return 1u8 }
+            }
+            let hist = match omashop.alerts.load_alerts() {
+                .Ok(v) => v
+                .Err(msg) => { std.sys.Stdio.eprintln("omashop alerts check: ${msg}"); return 1u8 }
+            }
             let new_events: Vec<omashop.model.AlertEvent> = []
+            let failed: Vec<str> = []
 
             if !items.is_empty() {
                 let ids: Vec<str> = []
@@ -1039,44 +1065,42 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 }
                 let picks: Vec<omashop.model.Pick> = []
                 if need_picks {
-                    let rp = omashop.net.get_sync("${api_base}/api/v1/picks?country=${omashop.model.url_encode(country)}&via=omashop-alerts", 15000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
-                    if rp.status == 200i64 { picks = omashop.model.parse_picks_json(rp.body) }
+                    match (try omashop.net.get_sync("${api_base}/api/v1/picks?country=${omashop.model.url_encode(country)}&via=omashop-alerts", 15000u64)) {
+                        .Ok(rp) => if rp.status == 200i64 { picks = omashop.model.parse_picks_json(rp.body) } else { failed.push("could not check curated picks (HTTP ${rp.status})") }
+                        .Err(e) => failed.push("could not check curated picks (${e.message})")
+                    }
                 }
                 let offers: Vec<omashop.model.SearchOffer> = []
-                if !ids.is_empty() {
-                    let b = std.bytes.Bytes.new()
-                    b.push_str("{\"country\":")
-                    b.push_str(omashop.model.json_quote(country))
-                    b.push_str(",\"ids\":[")
-                    let lim = if ids.len() > 10u64 { 10u64 } else { ids.len() }
-                    for i in 0..lim {
-                        if i > 0u64 { b.push_byte(44u8) }
-                        b.push_str(omashop.model.json_quote(ids[i]))
+                for body in omashop.model.lookup_bodies(ids, country) {
+                    match (try omashop.net.post_json_sync("${api_base}/api/v1/lookup", body, 15000u64)) {
+                        .Ok(rl) => if rl.status == 200i64 {
+                            for off in omashop.model.parse_lookup_json(rl.body) { offers.push(off.clone()) }
+                        } else { failed.push("could not check Shopify prices (HTTP ${rl.status})") }
+                        .Err(e) => failed.push("could not check Shopify prices (${e.message})")
                     }
-                    b.push_str("]}")
-                    let body = b.to_str() catch { _ => "{\"ids\":[]}" }
-                    let rl = omashop.net.post_json_sync("${api_base}/api/v1/lookup", body, 15000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
-                    if rl.status == 200i64 { offers = omashop.model.parse_lookup_json(rl.body) }
                 }
                 let wl_ev = omashop.alerts.diff_watchlist(mut items, picks, offers, now_s)
-                omashop.alerts.save_watchlist(items)
+                if omashop.alerts.save_watchlist(items) is .Err(msg) { failed.push(msg) }
                 for ev in wl_ev { new_events.push(ev.clone()) }
             }
 
-            let snaps = omashop.alerts.load_order_snapshots()
-            if omashop.shop.run_sync(omashop.shop.argv_orders("", "active", 20u64), 15000u64) is .Ok(ord_bytes) {
-                let live_orders = omashop.model.parse_shop_orders_json(ord_bytes)
-                if !live_orders.is_empty() {
+            // Shop is optional, so orders that cannot be read are reported without failing the check.
+            let orders: Result<Vec<omashop.model.ShopOrder>, str> = match omashop.shop.run_sync(omashop.shop.argv_orders("", "active", 20u64), 15000u64) {
+                .Ok(ord_bytes) => omashop.model.parse_shop_orders_json(ord_bytes)
+                .Err(msg) => .Err(msg)
+            }
+            let orders_checked = orders is .Ok(_)
+            match orders {
+                .Ok(live_orders) => if !live_orders.is_empty() {
                     let ord_ev = omashop.alerts.diff_orders(mut snaps, live_orders, now_s)
-                    omashop.alerts.save_order_snapshots(snaps)
+                    if omashop.alerts.save_order_snapshots(snaps) is .Err(msg) { failed.push(msg) }
                     for ev in ord_ev { new_events.push(ev.clone()) }
                 }
+                .Err(msg) => std.sys.Stdio.eprintln("omashop alerts check: Shop orders not checked (${msg.trim()})")
             }
 
             if !new_events.is_empty() {
-                let hist = omashop.alerts.load_alerts()
-                let merged = omashop.alerts.merge_alerts(new_events, hist)
-                omashop.alerts.save_alerts(merged)
+                if omashop.alerts.save_alerts(omashop.alerts.merge_alerts(new_events, hist)) is .Err(msg) { failed.push(msg) }
                 if notify {
                     for ev in new_events {
                         omashop.alerts.send_notification_sync(ev.title, ev.body)
@@ -1089,10 +1113,11 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 let shown = if new_events.len() > limit { limit } else { new_events.len() }
                 for i in 0..shown { capped.push(new_events[i].clone()) }
                 print_out(omashop.alerts.serialize_alerts_json(capped))
-                return 0u8
+            } else if failed.is_empty() || !new_events.is_empty() {
+                print_out(format_alerts_text(new_events, items.len(), orders_checked, limit))
             }
-            print_out(format_alerts_text(new_events, items.len(), limit))
-            return 0u8
+            for msg in failed { std.sys.Stdio.eprintln("omashop alerts check: ${msg}") }
+            return if failed.is_empty() { 0u8 } else { 1u8 }
         }
         std.sys.Stdio.eprintln(unknown_alerts_subcommand_message(sub))
         return 1u8
@@ -1150,11 +1175,17 @@ pub fn run_subcommand(args: Vec<str>) -> u8 needs {
                 if json_mode {
                     std.sys.Stdio.write_out(bytes) catch { _ => {} }
                     if bytes.is_empty() || bytes[bytes.len() - 1u64] != 10u8 { print_out("\n") }
-                    return 0u8
                 }
-                let orders = omashop.model.parse_shop_orders_json(bytes)
-                print_out(format_orders_text(orders, limit))
-                return 0u8
+                match omashop.model.parse_shop_orders_json(bytes) {
+                    .Ok(orders) => {
+                        if !json_mode { print_out(format_orders_text(orders, limit)) }
+                        return 0u8
+                    }
+                    .Err(msg) => {
+                        std.sys.Stdio.eprintln("omashop orders: ${msg}. Try: shop account login")
+                        return 1u8
+                    }
+                }
             }
             .Err(msg) => {
                 std.sys.Stdio.eprintln("omashop orders: ${msg}. Try: shop account login")

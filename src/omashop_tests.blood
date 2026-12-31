@@ -218,7 +218,7 @@ test "watchlist JSON roundtrip and price drop / target / restock / order status 
         }
     ]
     let raw = omashop.alerts.serialize_watchlist_json(items)
-    let parsed = omashop.alerts.parse_watchlist_json(std.bytes.of_str(raw))
+    let .Ok(parsed) = omashop.alerts.parse_watchlist_json(std.bytes.of_str(raw)) else { assert false; return }
     assert parsed.len() == 1u64
     assert parsed[0u64].key == "kettle-1"
     assert parsed[0u64].target_price_cents == 8500u64
@@ -389,7 +389,7 @@ test "cli formatters emit explicit empty states, bounded limits, showing N of M 
     let empty_orders: Vec<omashop.model.ShopOrder> = []
     assert omashop.cli.format_orders_text(empty_orders, 15u64).contains("No orders (0)")
     let empty_alerts: Vec<omashop.model.AlertEvent> = []
-    assert omashop.cli.format_alerts_text(empty_alerts, 3u64, 20u64).contains("No new alerts (0)")
+    assert omashop.cli.format_alerts_text(empty_alerts, 3u64, true, 20u64).contains("No new alerts (0)")
 
     // Bounded picks text + JSON include slug and truncation footer
     let sample = r#"{"picks":[{"slug":"p1","category":"sleep","categoryLabel":"Sleep","slot":"mask","name":"Blackout Mask","brand":"Manta","evidenceGrade":"A","unitCostLabel":"$35 once","priceCents":3500,"priceFormatted":"$35","currency":"USD","available":true,"priceSource":"shopify-live","merchantName":"Manta","buyChannel":"shopify-ucp","buyUrl":"https://manta.com/p/mask","checkoutUrl":"https://manta.com/cart/1:1","isDirectShopifyLink":true,"verdict":"Zero eye pressure.","shopifyProductId":"gid://shopify/Product/1","shopifyVariantId":"gid://shopify/ProductVariant/1"},{"slug":"p2","category":"kitchen","categoryLabel":"Kitchen","slot":"kettle","name":"Steel Kettle","brand":"Fellow","evidenceGrade":"B","unitCostLabel":"$99 once","priceCents":9900,"priceFormatted":"$99","currency":"USD","available":true,"priceSource":"reference","merchantName":"Fellow","buyChannel":"affiliate","buyUrl":"https://upgraded.living/go/p2","isDirectShopifyLink":false,"verdict":"Stainless interior."}]}"#
@@ -501,4 +501,23 @@ test "CheckWatchlistNow refreshes both Shopify lookups and partner picks in a mi
     let has_lookup = fx.any { f => f is .CheckWatchlist { .. } }
     let has_picks = fx.any { f => f is .FetchPicks { .. } }
     assert has_lookup && has_picks
+}
+
+test "lookups cover every watched id, ten at a time" {
+    let ids: Vec<str> = []
+    for i in 0..23u64 { ids.push("gid://shopify/p/${i}") }
+    let bodies = omashop.model.lookup_bodies(ids, "CA")
+    assert bodies.len() == 3u64
+    assert bodies[0u64].starts_with("{\"country\":\"CA\",\"ids\":[\"gid://shopify/p/0\",")
+    assert bodies[2u64].ends_with("\"gid://shopify/p/22\"]}")
+    assert omashop.model.lookup_bodies([], "CA").is_empty()
+}
+
+test "a pick without a live offer never reports a restock" {
+    let raw = "{\"items\":[{\"key\":\"p\",\"slug\":\"p\",\"name\":\"P\",\"lastPriceCents\":100,\"lastAvailable\":false}]}"
+    let .Ok(items) = omashop.alerts.parse_watchlist_json(std.bytes.of_str(raw)) else { assert false; return }
+    let reference = omashop.model.parse_picks_json(std.bytes.of_str("{\"picks\":[{\"slug\":\"p\",\"priceCents\":100,\"available\":null,\"priceSource\":\"reference\"}]}"))
+    assert omashop.alerts.diff_watchlist(mut items, reference, [], 1u64).is_empty() && !items[0u64].last_available
+    let live = omashop.model.parse_picks_json(std.bytes.of_str("{\"picks\":[{\"slug\":\"p\",\"priceCents\":100,\"available\":true,\"priceSource\":\"shopify-live\"}]}"))
+    assert omashop.alerts.diff_watchlist(mut items, live, [], 1u64).len() == 1u64
 }

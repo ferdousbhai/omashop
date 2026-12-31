@@ -213,12 +213,12 @@ pub fn serialize_watchlist_json(items: Vec<omashop.model.WatchItem>) -> str {
     b.to_str() catch { _ => "{\"items\":[]}\n" }
 }
 
-pub fn parse_watchlist_json(bytes: [u8]) -> Vec<omashop.model.WatchItem> {
+pub fn parse_watchlist_json(bytes: [u8]) -> Result<Vec<omashop.model.WatchItem>, str> {
     let out: Vec<omashop.model.WatchItem> = []
     let root = std.json.Cursor.new(bytes)
-    let .Some(arr) = (root.opt_field("items") catch { _ => .None }) else { return out }
+    let arr = root.field("items") catch { e => return .Err("${e}") }
     let mut_arr = arr
-    while (mut_arr.next_elem() catch { _ => .None }) is .Some(it) {
+    while (mut_arr.next_elem() catch { e => return .Err("${e}") }) is .Some(it) {
         let key = it.str_or("key", "") catch { _ => "" }
         if key.is_empty() { continue }
         out.push(omashop.model.WatchItem {
@@ -238,7 +238,7 @@ pub fn parse_watchlist_json(bytes: [u8]) -> Vec<omashop.model.WatchItem> {
             last_checked_secs: it.u64_or("lastCheckedSecs", 0u64) catch { _ => 0u64 }
         })
     }
-    out
+    .Ok(out)
 }
 
 pub fn serialize_order_snapshots_json(items: Vec<omashop.model.OrderSnapshot>) -> str {
@@ -263,12 +263,12 @@ pub fn serialize_order_snapshots_json(items: Vec<omashop.model.OrderSnapshot>) -
     b.to_str() catch { _ => "{\"orders\":[]}\n" }
 }
 
-pub fn parse_order_snapshots_json(bytes: [u8]) -> Vec<omashop.model.OrderSnapshot> {
+pub fn parse_order_snapshots_json(bytes: [u8]) -> Result<Vec<omashop.model.OrderSnapshot>, str> {
     let out: Vec<omashop.model.OrderSnapshot> = []
     let root = std.json.Cursor.new(bytes)
-    let .Some(arr) = (root.opt_field("orders") catch { _ => .None }) else { return out }
+    let arr = root.field("orders") catch { e => return .Err("${e}") }
     let mut_arr = arr
-    while (mut_arr.next_elem() catch { _ => .None }) is .Some(it) {
+    while (mut_arr.next_elem() catch { e => return .Err("${e}") }) is .Some(it) {
         let id = it.str_or("id", "") catch { _ => "" }
         if id.is_empty() { continue }
         out.push(omashop.model.OrderSnapshot {
@@ -279,7 +279,7 @@ pub fn parse_order_snapshots_json(bytes: [u8]) -> Vec<omashop.model.OrderSnapsho
             tracking_url: it.str_or("trackingUrl", "") catch { _ => "" }
         })
     }
-    out
+    .Ok(out)
 }
 
 pub fn serialize_alerts_json(events: Vec<omashop.model.AlertEvent>) -> str {
@@ -307,12 +307,12 @@ pub fn serialize_alerts_json(events: Vec<omashop.model.AlertEvent>) -> str {
     b.to_str() catch { _ => "{\"alerts\":[]}\n" }
 }
 
-pub fn parse_alerts_json(bytes: [u8]) -> Vec<omashop.model.AlertEvent> {
+pub fn parse_alerts_json(bytes: [u8]) -> Result<Vec<omashop.model.AlertEvent>, str> {
     let out: Vec<omashop.model.AlertEvent> = []
     let root = std.json.Cursor.new(bytes)
-    let .Some(arr) = (root.opt_field("alerts") catch { _ => .None }) else { return out }
+    let arr = root.field("alerts") catch { e => return .Err("${e}") }
     let mut_arr = arr
-    while (mut_arr.next_elem() catch { _ => .None }) is .Some(it) {
+    while (mut_arr.next_elem() catch { e => return .Err("${e}") }) is .Some(it) {
         let title = it.str_or("title", "") catch { _ => "" }
         if title.is_empty() { continue }
         out.push(omashop.model.AlertEvent {
@@ -324,46 +324,76 @@ pub fn parse_alerts_json(bytes: [u8]) -> Vec<omashop.model.AlertEvent> {
             created_secs: it.u64_or("createdSecs", 0u64) catch { _ => 0u64 }
         })
     }
-    out
+    .Ok(out)
 }
 
-pub fn load_watchlist() -> Vec<omashop.model.WatchItem> needs { std.sys.Env, std.sys.Fs } {
-    let path = "${data_dir()}/watchlist.json"
-    if !(std.sys.Fs.exists(path) catch { _ => false }) { return [] }
-    let bytes = std.sys.Fs.read(path) catch { _ => return [] }
-    parse_watchlist_json(bytes)
+/// The bytes of a saved file, or none when it was never written.
+priv fn read_saved(name: str) -> Result<Option<Vec<u8>>, str> needs { std.sys.Env, std.sys.Fs } {
+    let path = "${data_dir()}/${name}"
+    if !(std.sys.Fs.exists(path) catch { _ => true }) { return .Ok(.None) }
+    let bytes = std.sys.Fs.read(path) catch { e => return .Err("cannot read ${path} (${e})") }
+    .Ok(.Some(bytes))
 }
 
-pub fn save_watchlist(items: Vec<omashop.model.WatchItem>) needs { std.sys.Env, std.sys.Fs } {
+priv fn write_saved(name: str, txt: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
     ensure_data_dir()
-    let txt = serialize_watchlist_json(items)
-    std.sys.write_text("${data_dir()}/watchlist.json", txt) catch { _ => {} }
+    let path = "${data_dir()}/${name}"
+    std.sys.write_text(path, txt) catch { e => return .Err("cannot save ${path} (${e})") }
+    .Ok(())
 }
 
-pub fn load_order_snapshots() -> Vec<omashop.model.OrderSnapshot> needs { std.sys.Env, std.sys.Fs } {
-    let path = "${data_dir()}/order_states.json"
-    if !(std.sys.Fs.exists(path) catch { _ => false }) { return [] }
-    let bytes = std.sys.Fs.read(path) catch { _ => return [] }
-    parse_order_snapshots_json(bytes)
+priv fn damaged(name: str) -> str needs { std.sys.Env } {
+    "${data_dir()}/${name} is damaged. Repair or delete it"
 }
 
-pub fn save_order_snapshots(items: Vec<omashop.model.OrderSnapshot>) needs { std.sys.Env, std.sys.Fs } {
-    ensure_data_dir()
-    let txt = serialize_order_snapshots_json(items)
-    std.sys.write_text("${data_dir()}/order_states.json", txt) catch { _ => {} }
+// A file that cannot be read is an error, never an empty list, and no save replaces it.
+
+pub fn load_watchlist() -> Result<Vec<omashop.model.WatchItem>, str> needs { std.sys.Env, std.sys.Fs } {
+    match read_saved("watchlist.json") {
+        .Err(msg) => .Err(msg)
+        .Ok(.None) => .Ok([])
+        .Ok(.Some(bytes)) => match parse_watchlist_json(bytes) {
+            .Ok(items) => .Ok(items)
+            .Err(_) => .Err(damaged("watchlist.json"))
+        }
+    }
 }
 
-pub fn load_alerts() -> Vec<omashop.model.AlertEvent> needs { std.sys.Env, std.sys.Fs } {
-    let path = "${data_dir()}/alerts.json"
-    if !(std.sys.Fs.exists(path) catch { _ => false }) { return [] }
-    let bytes = std.sys.Fs.read(path) catch { _ => return [] }
-    parse_alerts_json(bytes)
+pub fn save_watchlist(items: Vec<omashop.model.WatchItem>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    if load_watchlist() is .Err(msg) { return .Err(msg) }
+    write_saved("watchlist.json", serialize_watchlist_json(items))
 }
 
-pub fn save_alerts(events: Vec<omashop.model.AlertEvent>) needs { std.sys.Env, std.sys.Fs } {
-    ensure_data_dir()
-    let txt = serialize_alerts_json(events)
-    std.sys.write_text("${data_dir()}/alerts.json", txt) catch { _ => {} }
+pub fn load_order_snapshots() -> Result<Vec<omashop.model.OrderSnapshot>, str> needs { std.sys.Env, std.sys.Fs } {
+    match read_saved("order_states.json") {
+        .Err(msg) => .Err(msg)
+        .Ok(.None) => .Ok([])
+        .Ok(.Some(bytes)) => match parse_order_snapshots_json(bytes) {
+            .Ok(items) => .Ok(items)
+            .Err(_) => .Err(damaged("order_states.json"))
+        }
+    }
+}
+
+pub fn save_order_snapshots(items: Vec<omashop.model.OrderSnapshot>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    if load_order_snapshots() is .Err(msg) { return .Err(msg) }
+    write_saved("order_states.json", serialize_order_snapshots_json(items))
+}
+
+pub fn load_alerts() -> Result<Vec<omashop.model.AlertEvent>, str> needs { std.sys.Env, std.sys.Fs } {
+    match read_saved("alerts.json") {
+        .Err(msg) => .Err(msg)
+        .Ok(.None) => .Ok([])
+        .Ok(.Some(bytes)) => match parse_alerts_json(bytes) {
+            .Ok(items) => .Ok(items)
+            .Err(_) => .Err(damaged("alerts.json"))
+        }
+    }
+}
+
+pub fn save_alerts(events: Vec<omashop.model.AlertEvent>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    if load_alerts() is .Err(msg) { return .Err(msg) }
+    write_saved("alerts.json", serialize_alerts_json(events))
 }
 
 /// Prepends new alerts in front of existing alerts, capping history at 40 entries.
@@ -401,7 +431,8 @@ pub fn diff_watchlist(
                     live_found = true
                     live_price = p.price_cents
                     if !p.currency.is_empty() { live_cur = p.currency.clone() }
-                    live_avail = p.available
+                    // A pick without a live offer says nothing about stock.
+                    if p.has_live_price { live_avail = p.available }
                     if !p.checkout_url.is_empty() {
                         live_url = p.checkout_url.clone()
                     } else if !p.buy_url.is_empty() {

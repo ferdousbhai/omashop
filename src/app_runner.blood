@@ -72,21 +72,7 @@ priv fn build_search_url(base: str, query: str, like_id: str, country: str, curr
         b.push_str(omashop.model.url_encode(cursor))
     }
     b.push_str("&limit=16")
-    b.to_str() catch { _ => "${base}/api/v1/compare?q=${omashop.model.url_encode(query)}" }
-}
-
-priv fn build_lookup_body(ids: Vec<str>, country: str) -> str {
-    let b = std.bytes.Bytes.new()
-    b.push_str("{\"country\":")
-    b.push_str(omashop.model.json_quote(if country.is_empty() { "US" } else { country }))
-    b.push_str(",\"ids\":[")
-    let lim = if ids.len() > 10u64 { 10u64 } else { ids.len() }
-    for i in 0..lim {
-        if i > 0u64 { b.push_byte(44u8) }
-        b.push_str(omashop.model.json_quote(ids[i]))
-    }
-    b.push_str("]}")
-    b.to_str() catch { _ => "{\"ids\":[]}" }
+    b.to_str() catch { _ => "" }
 }
 
 /// The photo pipeline: jobs go out to the render workers, finished photos wait for the next draw.
@@ -292,13 +278,14 @@ priv fn dispatch_effects(
                 let _ = omashop.net.bg_cmd(next_job_id, omashop.net.JOB_SNIP_IMAGE, omashop.alerts.argv_snip_screen(), 30000u64)
             }
             .CheckWatchlist { ids, country } => {
-                next_job_id += 1u64
-                let body = build_lookup_body(ids, country)
-                let _ = omashop.net.bg_post_json(next_job_id, omashop.net.JOB_WATCH_LOOKUP, "${s.api_base}/api/v1/lookup", body, 15000u64)
+                for body in omashop.model.lookup_bodies(ids, country) {
+                    next_job_id += 1u64
+                    let _ = omashop.net.bg_post_json(next_job_id, omashop.net.JOB_WATCH_LOOKUP, "${s.api_base}/api/v1/lookup", body, 15000u64)
+                }
             }
             .SaveWatchlist => {
-                omashop.alerts.save_watchlist(s.watchlist)
-                omashop.alerts.save_alerts(s.alerts)
+                report(mut s, omashop.alerts.save_watchlist(s.watchlist))
+                report(mut s, omashop.alerts.save_alerts(s.alerts))
             }
             .SendNotification { title, body } => {
                 next_job_id += 1u64
@@ -398,6 +385,14 @@ priv fn settle_pending(mut s: omashop.state.AppState, mut next_job_id: u64, mut 
     dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
 }
 
+/// Shows why something could not be saved.
+priv fn report(mut s: omashop.state.AppState, saved: Result<(), str>) {
+    if saved is .Err(msg) {
+        s.error_banner = "Not saved: ${msg}"
+        s.status_line = ""
+    }
+}
+
 /// What one finished background job changes.
 priv fn apply_result(
     mut s: omashop.state.AppState,
@@ -420,11 +415,11 @@ priv fn apply_result(
             if !s.watchlist.is_empty() {
                 let empty_offers: Vec<omashop.model.SearchOffer> = []
                 let new_ev = omashop.alerts.diff_watchlist(mut s.watchlist, s.picks, empty_offers, now_s)
-                omashop.alerts.save_watchlist(s.watchlist)
+                report(mut s, omashop.alerts.save_watchlist(s.watchlist))
                 if !new_ev.is_empty() {
                     s.alerts = omashop.alerts.merge_alerts(new_ev, s.alerts)
                     s.unread_alerts += new_ev.len()
-                    omashop.alerts.save_alerts(s.alerts)
+                    report(mut s, omashop.alerts.save_alerts(s.alerts))
                     if allow_notify {
                         for ev in new_ev {
                             fx.push(omashop.state.AppEffect.SendNotification { title: ev.title.clone(), body: ev.body.clone() })
@@ -438,6 +433,7 @@ priv fn apply_result(
         } else {
             s.loading_picks = false
             s.picks_due = s.now_s + omashop.state.RETRY_SECS
+            if s.checking_watchlist { s.error_banner = "Could not check prices and stock (status ${res.status})" }
             s.checking_watchlist = false
             if s.picks.is_empty() {
                 s.pending_slug = ""
@@ -476,19 +472,6 @@ priv fn apply_result(
             let append = if meta is .Some(m) { m.append } else { false }
             let sr = omashop.model.parse_search_json(res.body)
             s.apply_search(move sr, append)
-        } else if res.status == 404i64 {
-            // Graceful fallback to /api/v1/compare if /api/v1/search is not deployed yet
-            if meta is .Some(m) {
-                if !m.tag.is_empty() {
-                    next_job_id += 1u64
-                    let url = "${s.api_base}/api/v1/compare?q=${omashop.model.url_encode(m.tag)}&country=${omashop.model.url_encode(m.extra)}&limit=10"
-                    s.search_job = next_job_id
-                    let _ = omashop.net.bg_get(next_job_id, omashop.net.JOB_SEARCH, url, 15000u64)
-                    return
-                }
-            }
-            s.loading_search = false
-            s.error_banner = "Search endpoint returned HTTP 404"
         } else {
             s.loading_search = false
             s.error_banner = "Global catalog search failed (status ${res.status})"
@@ -543,14 +526,17 @@ priv fn apply_result(
     } else if res.kind == omashop.net.JOB_SHOP_ORDERS {
         if res.job_id != s.orders_job || !s.account.signed_in { return }
         s.loading_orders = false
-        s.orders = omashop.model.parse_shop_orders_json(res.body)
+        match omashop.model.parse_shop_orders_json(res.body) {
+            .Ok(orders) => { s.orders = orders }
+            .Err(msg) => { s.error_banner = "Could not load orders: ${msg}"; return }
+        }
         let now_s = omashop.net.now_unix_secs()
         let new_ev = omashop.alerts.diff_orders(mut s.order_snapshots, s.orders, now_s)
-        omashop.alerts.save_order_snapshots(s.order_snapshots)
+        report(mut s, omashop.alerts.save_order_snapshots(s.order_snapshots))
         if !new_ev.is_empty() {
             s.alerts = omashop.alerts.merge_alerts(new_ev, s.alerts)
             s.unread_alerts += new_ev.len()
-            omashop.alerts.save_alerts(s.alerts)
+            report(mut s, omashop.alerts.save_alerts(s.alerts))
             if allow_notify {
                 let fx: Vec<omashop.state.AppEffect> = []
                 for ev in new_ev {
@@ -560,19 +546,20 @@ priv fn apply_result(
             }
         }
     } else if res.kind == omashop.net.JOB_WATCH_LOOKUP {
-        s.checking_watchlist = false
-        let now_s = omashop.net.now_unix_secs()
-        let offers = if res.status == 200i64 && !res.body.is_empty() {
-            omashop.model.parse_lookup_json(res.body)
-        } else {
-            []
+        // Partner picks checked at the same time finish the check when they arrive.
+        if !s.loading_picks { s.checking_watchlist = false }
+        if res.status != 200i64 {
+            s.error_banner = "Could not check prices and stock (status ${res.status})"
+            return
         }
+        let now_s = omashop.net.now_unix_secs()
+        let offers = omashop.model.parse_lookup_json(res.body)
         let new_ev = omashop.alerts.diff_watchlist(mut s.watchlist, s.picks, offers, now_s)
-        omashop.alerts.save_watchlist(s.watchlist)
+        report(mut s, omashop.alerts.save_watchlist(s.watchlist))
         if !new_ev.is_empty() {
             s.alerts = omashop.alerts.merge_alerts(new_ev, s.alerts)
             s.unread_alerts += new_ev.len()
-            omashop.alerts.save_alerts(s.alerts)
+            report(mut s, omashop.alerts.save_alerts(s.alerts))
             if allow_notify {
                 let fx: Vec<omashop.state.AppEffect> = []
                 for ev in new_ev {
@@ -581,7 +568,7 @@ priv fn apply_result(
                 dispatch_effects(mut s, fx, mut next_job_id, mut jobs, mut quit_flag)
             }
             s.status_line = "${new_ev.len()} new alerts"
-        } else {
+        } else if s.error_banner.is_empty() {
             s.status_line = "No price or stock changes"
         }
     } else if res.kind == omashop.net.JOB_CLIPBOARD_IMAGE || res.kind == omashop.net.JOB_SNIP_IMAGE {
@@ -700,9 +687,18 @@ priv fn run_loop(
     let s = omashop.state.AppState.new(api_base, palette)
     s.tab = initial_tab
     s.overlay = initial_overlay
-    s.watchlist = omashop.alerts.load_watchlist()
-    s.order_snapshots = omashop.alerts.load_order_snapshots()
-    s.alerts = omashop.alerts.load_alerts()
+    match omashop.alerts.load_watchlist() {
+        .Ok(v) => { s.watchlist = v }
+        .Err(msg) => { s.error_banner = msg }
+    }
+    match omashop.alerts.load_order_snapshots() {
+        .Ok(v) => { s.order_snapshots = v }
+        .Err(msg) => { s.error_banner = msg }
+    }
+    match omashop.alerts.load_alerts() {
+        .Ok(v) => { s.alerts = v }
+        .Err(msg) => { s.error_banner = msg }
+    }
     s.alerts_timer_enabled = omashop.alerts.is_alerts_timer_enabled()
 
     let bg_fd = omashop.net.bg_init()
@@ -784,10 +780,6 @@ priv fn run_loop(
         s.search_query = initial_query.clone()
         let url = build_search_url(s.api_base, initial_query, "", s.country, s.currency, 0u64, true, .Relevance, "")
         let resp = omashop.net.get_sync(url, 12000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
-        if resp.status == 404i64 {
-            let fb = "${s.api_base}/api/v1/compare?q=${omashop.model.url_encode(initial_query)}&country=${omashop.model.url_encode(s.country)}&limit=10"
-            resp = omashop.net.get_sync(fb, 12000u64) catch { _ => omashop.net.HttpResponse { status: 0i64, body: [] } }
-        }
         if resp.status == 200i64 && !resp.body.is_empty() {
             s.apply_search(omashop.model.parse_search_json(resp.body), false)
         }

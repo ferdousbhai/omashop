@@ -324,3 +324,41 @@ test "safety 21: cache treats future timestamps from backwards clock skew as sta
         assert !expired_blob.fresh && expired_blob.age_secs == 481u64
     }
 }
+
+test "safety 22: a damaged saved file is reported and never replaced" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let path = "${omashop.alerts.data_dir()}/watchlist.json"
+        let t = t_rig()
+        let _ = t_run(mut t, .OpenItem { index: 0u64 })
+        let _ = t_run(mut t, .ToggleWatchSelected)
+        let good = std.sys.Fs.read_text(path) catch { _ => "" }
+        assert good.contains("\"items\":[{")
+
+        let cut = good[0u64..good.len() - 12u64].clone()
+        for bad in [cut, "", "{}"] {
+            std.sys.write_text(path, bad) catch { _ => { assert false } }
+            assert omashop.alerts.load_watchlist() is .Err(_)
+            assert omashop.alerts.save_watchlist([]) is .Err(_)
+            assert (std.sys.Fs.read_text(path) catch { _ => "?" }) == bad
+        }
+        t.s.error_banner = ""
+        let _ = t_run(mut t, .ToggleWatchSelected)
+        assert t.s.error_banner.contains("watchlist.json is damaged")
+
+        std.sys.write_text(path, good) catch { _ => { assert false } }
+        assert omashop.alerts.save_watchlist([]) is .Ok(_)
+    }
+}
+
+test "safety 23: failed price and order checks say so" {
+    provide { std.sys.Host, omashop.net.RawNet } {
+        let t = t_rig()
+        t_answer(mut t, 1u64, omashop.net.JOB_WATCH_LOOKUP, 0i64, "")
+        assert t.s.error_banner.contains("Could not check prices") && t.s.status_line != "No price or stock changes"
+
+        t.s.account.signed_in = true
+        let job = t_run(mut t, .RefreshOrders)
+        t_answer(mut t, job, omashop.net.JOB_SHOP_ORDERS, 1i64, r#"{"ok":false,"error":{"message":"Session expired"}}"#)
+        assert t.s.error_banner == "Could not load orders: Session expired" && !t.s.loading_orders
+    }
+}

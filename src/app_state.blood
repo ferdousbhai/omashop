@@ -1074,6 +1074,7 @@ pub fn reduce(mut s: AppState, move msg: Msg) -> Vec<AppEffect> {
         .CheckWatchlistNow => {
             if !s.checking_watchlist {
                 s.checking_watchlist = true
+                s.error_banner = ""
                 let ids: Vec<str> = []
                 let need_picks = false
                 for w in s.watchlist {

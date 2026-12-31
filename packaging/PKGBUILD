@@ -1,6 +1,6 @@
 # Maintainer: Ferdous Bhai <23114244+ferdousbhai@users.noreply.github.com>
 pkgname=omashop-bin
-pkgver=0.3.4
+pkgver=0.3.5
 pkgrel=1
 pkgdesc='Native shopping app and CLI for Omarchy, upgraded.living and Shopify Catalog'
 arch=('x86_64' 'aarch64')
@@ -35,8 +35,8 @@ conflicts=('omashop')
 options=('!strip' '!debug')
 source_x86_64=("$url/releases/download/v$pkgver/omashop-$pkgver-x86_64.tar.gz")
 source_aarch64=("$url/releases/download/v$pkgver/omashop-$pkgver-aarch64.tar.gz")
-sha256sums_x86_64=('da8664099593030c7332b22e7621ad085f9b8604e4c551a01adec4e3d976e294')
-sha256sums_aarch64=('b8b428f338f4b8a1b37229a16981195b55a952f8837d33e2e67210f79e5386d1')
+sha256sums_x86_64=('6b27b234564f5287245f956a426159b3ebca0a8939c18c121768c83b6a30ee20')
+sha256sums_aarch64=('73d61c6373b80880abeeaf375be8fd5f7e8273819e6035b6320b70a6a548f6ba')
 
 package() {
   local release_dir="$srcdir/omashop-$pkgver-$CARCH"

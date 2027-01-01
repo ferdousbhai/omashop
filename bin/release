@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Finish the release that a pushed tag drafted (.github/workflows/release.yml): package its Linux
-# tarballs, sign them with the local key, add the repositories to the draft and publish it.
+# Release one version: bump, test, tag; CI builds and drafts it (.github/workflows/release.yml, which holds the
+# release notes: write them first); package its Linux tarballs, sign them with the local key, add the repositories to
+# the draft and publish it. Run it again with the same version to finish a release that stopped.
 # Usage: bin/release <version>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,11 +11,28 @@ tag=v$version
 repo=ferdousbhai/omashop
 fingerprint=$(sed -n 's/^SIGNING_KEY_FINGERPRINT=//p' install.sh)
 gpg --batch --list-secret-keys "$fingerprint" >/dev/null
+[[ $(git branch --show-current) == main && -z $(git status --porcelain -- ':!packaging/PKGBUILD') ]] || { echo 'Release from a clean main.' >&2; exit 1; }
+git fetch -q origin main --tags
+git merge-base --is-ancestor origin/main HEAD || { echo 'Pull origin/main first.' >&2; exit 1; }
+if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  sed -i "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$version\"/" src/cli.blood
+  sed -i "s/OMASHOP_RELEASE_TAG:-v[0-9.]*}/OMASHOP_RELEASE_TAG:-$tag}/" install.sh
+  { bin/check-install-command --release "$version" && bin/test && bin/build && bin/run --version | grep -F "$version"; } \
+    || { git checkout -q -- .; echo 'The checks failed; nothing was released.' >&2; exit 1; }
+  git commit -qam "Release $tag"
+  git tag -a "$tag" -m "Omashop $version"
+fi
+git push -q origin main "$tag"
 commit=$(git rev-parse "$tag^{commit}")
 [[ $commit == "$(gh api "repos/$repo/commits/$tag" --jq .sha)" ]] || { echo 'Local and remote tags disagree.' >&2; exit 1; }
 [[ $(git show "$commit:install.sh") == *"OMASHOP_RELEASE_TAG:-$tag}"* ]] || { echo "install.sh at $tag installs another release." >&2; exit 1; }
 
-run=$(gh run list --repo "$repo" --workflow release.yml --commit "$commit" --branch "$tag" --event push --json databaseId --jq '.[0].databaseId // empty')
+run=''
+for _ in {1..30}; do
+  run=$(gh run list --repo "$repo" --workflow release.yml --commit "$commit" --branch "$tag" --event push --json databaseId --jq '.[0].databaseId // empty')
+  [[ -z $run ]] || break
+  sleep 5
+done
 [[ -n $run ]] || { echo "No Release run for $tag yet." >&2; exit 1; }
 gh run watch "$run" --repo "$repo" --exit-status
 # Only a draft is filled, so nobody ever downloads half a repository.
@@ -40,4 +58,7 @@ for f in "$work/repo"/*; do
   grep -qxF "sha256:$(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")" <<< "$digests" || { echo "$(basename "$f") did not upload intact; not publishing." >&2; exit 1; }
 done
 gh release edit "$tag" --repo "$repo" --draft=false --latest
-echo "Published $tag. Commit packaging/PKGBUILD and copy it to omarchy-pkgs."
+# CI then installs the published packages it names (packaging/test-install).
+git commit -qm "Point the package recipe at $version" packaging/PKGBUILD
+git push -q origin main
+echo "Published https://github.com/$repo/releases/tag/$tag."

@@ -48,8 +48,6 @@ bin/run picks --json                          # headless CLI
 
 ## Releasing
 
-1. Bump `VERSION` in `src/cli.blood` and `RELEASE_TAG` in `install.sh`, write the notes in `.github/workflows/release.yml`, push, then push the tag `vX.Y.Z`. CI builds the tarballs and drafts the release.
-2. `bin/release X.Y.Z` on the maintainer's machine packages and signs them (the key is only there) and publishes. Until then nobody sees the release.
-3. Commit the `packaging/PKGBUILD` it updated and copy it to `omarchy-pkgs`.
+Write the notes in `.github/workflows/release.yml`, commit, and run `bin/release X.Y.Z` on the maintainer's machine (the signing key is only there). It bumps the version and the README's install commands, tests, tags, waits for CI to build and draft, signs and publishes the packages, and commits the updated `packaging/PKGBUILD`, which CI then installs. If it stops, run it again.
 
 `packaging/test-install` tests `install.sh` with the real pacman in a throwaway container; CI runs it on x86_64. `add_signed_repo` in `install.sh` is shared with the other apps' installers: change every copy together.

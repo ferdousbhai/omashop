@@ -34,16 +34,20 @@ Native shopping app and CLI written in **pure Blood (`v0.0.26`)** with **Vulkan 
 **Omarchy / Arch Linux** (`x86_64` and `aarch64`, signed package; `omarchy update` brings later versions):
 
 ```sh
-curl -fsSL https://ferdousbhai.com/omashop/install.sh | sudo bash
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/omashop/releases/download/v0.3.5/install.sh &&
+  echo "4d2989a0bdc8f40c88f9698461712faa5b718a6bb8cb4f9d7b45c7a83e4f094a  $f" | sha256sum -c && bash "$f"'
 ```
 
 **macOS 15+ (Apple Silicon, native Metal + `Omashop.app`)**:
 
 ```sh
-curl -fsSL https://ferdousbhai.com/omashop/install.sh | bash
+bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/omashop/releases/download/v0.3.5/install.sh &&
+  echo "4d2989a0bdc8f40c88f9698461712faa5b718a6bb8cb4f9d7b45c7a83e4f094a  $f" | shasum -a 256 -c && bash "$f"'
 ```
 
-Pass `--with-skill` to also register `~/.agents/skills/omashop/SKILL.md`, or `--user` to install under `~/.local` (and `~/Applications` on macOS) without `sudo`.
+Run `omashop skill install` to also register `~/.agents/skills/omashop/SKILL.md`. Add `--user` after the last `"$f"` to install under `~/.local` (and `~/Applications` on macOS) without `sudo`.
 
 ## Build from source
 
